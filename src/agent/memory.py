@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+import threading
+
+from agent.ingest.inbox import Attachment
+
+if TYPE_CHECKING:
+    from agent.multi.bus import AgentMessageBus
+    from agent.reasoning.plan import PlanNode
+    from collections.abc import Callable
+
+    from agent.goal.models import SessionGoal
+    from agent.tool_runner import ApprovalCallback
+
+AgentEventType = Literal[
+    "thought",
+    "thought_delta",
+    "tool_call",
+    "tool_result",
+    "final",
+    "error",
+    "step_limit",
+    "status",
+    "plan",
+    "approval_required",
+    "user_question",
+    "usage",
+    "goal_status",
+    "goal_resume",
+    "skill_created",
+    "subagent_start",
+    "subagent_step",
+    "subagent_done",
+    "interrupted",
+    "checkpoint",
+    "observe",
+    "reflect",
+    "replan",
+]
+
+@dataclass
+class PendingInteraction:
+    kind: Literal["approval", "ask_user"]
+    tool_call: dict[str, Any]
+    step: int
+    assistant_content: str | None = None
+    remaining_calls: list[dict[str, Any]] = field(default_factory=list)
+    approved: bool | None = None
+    answer: str | None = None
+
+
+@dataclass
+class AgentEvent:
+    type: AgentEventType
+    content: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TaskMemory:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    events: list[AgentEvent] = field(default_factory=list)
+    tool_failures: dict[str, int] = field(default_factory=dict)
+    subtasks: list[str] = field(default_factory=list)
+    plan_nodes: list[Any] = field(default_factory=list)
+    plan_reasoning: str = ""
+    last_step_tool_names: list[str] = field(default_factory=list)
+    reflection_snippet: str = ""
+    last_observation: str = ""
+    last_reflection: str = ""
+    loop_phase: str = "act"
+    replan_count: int = 0
+    last_full_replan_step: int = 0
+    session_id: str | None = None
+    title: str | None = None
+    pending: PendingInteraction | None = None
+    resume_step: int = 1
+    loaded_skills: list[str] = field(default_factory=list)
+    skill_saved: str | None = None
+    session_goal: SessionGoal | None = None
+    subagent_depth: int = 0
+    message_bus: AgentMessageBus | None = None
+    current_subagent_run_id: str | None = None
+    subagent_agent_id: str | None = None
+    subagent_role: str | None = None
+    recent_subagent_run: dict[str, Any] | None = None
+    last_arbitration_text: str | None = None
+    active_model: str | None = None
+    approval_callback: Any = None
+    ask_user_callback: Any = None
+    subagent_event_sink: Any = None
+    browser_session_id: str | None = None
+    cancel_event: Any = None
+    trace_run_id: str | None = None
+    saved_message_count: int = 0
+    saved_event_count: int = 0
+    mcp_errors: list[str] = field(default_factory=list)
+    attachments: list[Attachment] = field(default_factory=list)
+    last_recall_goal: str = ""
+    recall_context_cache: str = ""
+    prompt_profile: str | None = None
+    output_format: str | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    llm_view: list[dict[str, Any]] | None = None
+    llm_view_source_len: int = 0
+    llm_view_step: int = -1
+
+    def record_event(self, event: AgentEvent) -> None:
+        with self._lock:
+            self.events.append(event)
+
+    def record_events(self, events: list[AgentEvent]) -> None:
+        if not events:
+            return
+        with self._lock:
+            self.events.extend(events)
+
+    def invalidate_llm_view(self) -> None:
+        self.llm_view = None
+        self.llm_view_source_len = 0
+        self.llm_view_step = -1
+
+    def add_user_message(self, content: str) -> None:
+        self.messages.append({"role": "user", "content": content})
+        if self.title is None:
+            self.title = content[:40]
+
+    def add_assistant_message(
+        self,
+        content: str | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+    ) -> None:
+        message: dict[str, Any] = {"role": "assistant", "content": content or ""}
+        if tool_calls:
+            message["tool_calls"] = [
+                {
+                    "id": call["id"] or f"call_{index}",
+                    "type": "function",
+                    "function": {
+                        "name": call["name"],
+                        "arguments": _stringify_arguments(call["arguments"]),
+                    },
+                }
+                for index, call in enumerate(tool_calls)
+            ]
+        self.messages.append(message)
+
+    def add_tool_result(self, tool_call_id: str, name: str, output: str) -> None:
+        self.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "name": name,
+                "content": output,
+            }
+        )
+
+    def add_plan(self, subtasks: list[str]) -> None:
+        self.subtasks = subtasks
+        plan_text = "Execution plan:\n" + "\n".join(
+            f"{i + 1}. {task}" for i, task in enumerate(subtasks)
+        )
+        self.messages.append({"role": "assistant", "content": plan_text})
+
+    def add_dag_plan(self, *, reasoning: str, nodes: list[Any]) -> None:
+        from agent.reasoning.plan import PlanResult, nodes_to_subtasks, plan_prompt_section
+
+        self.plan_nodes = nodes
+        self.plan_reasoning = reasoning
+        self.subtasks = nodes_to_subtasks(nodes)
+        plan_text = plan_prompt_section(PlanResult(reasoning=reasoning, nodes=nodes), nodes)
+        self.messages.append({"role": "assistant", "content": plan_text.strip()})
+
+    def get_final_answer(self) -> str | None:
+        for event in reversed(self.events):
+            if event.type == "final":
+                return event.content
+        return None
+
+    def record_tool_failure(self, fingerprint: str) -> None:
+        self.tool_failures[fingerprint] = self.tool_failures.get(fingerprint, 0) + 1
+
+    def clear_tool_failure(self, fingerprint: str) -> None:
+        self.tool_failures.pop(fingerprint, None)
+
+    def is_tool_blocked(self, fingerprint: str) -> bool:
+        return self.tool_failures.get(fingerprint, 0) >= 2
+
+
+def _stringify_arguments(arguments: Any) -> str:
+    import json
+
+    if isinstance(arguments, str):
+        return arguments
+    return json.dumps(arguments, ensure_ascii=False)

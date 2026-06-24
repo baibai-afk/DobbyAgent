@@ -1,0 +1,563 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+
+from agent.config import get_settings
+from agent.memory import AgentEvent, TaskMemory
+from agent.multi.bus import AgentMessageBus
+from agent.multi.roles import build_role_system_prompt, normalize_role
+from agent.registry_factory import build_subagent_registry
+from agent.tool_runner import ApprovalCallback
+
+
+@dataclass
+class SubagentSpec:
+    task: str
+    role: str = "general"
+    context: str | None = None
+    model: str | None = None
+
+
+@dataclass
+class SubagentRunBuffer:
+    role: str
+    task: str
+    depth: int
+    events: list[AgentEvent] = field(default_factory=list)
+
+
+@dataclass
+class SubagentResult:
+    role: str
+    task: str
+    success: bool
+    summary: str
+    error: str | None = None
+    buffer: SubagentRunBuffer | None = None
+    run_id: str | None = None
+    handoff: dict | None = None
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 20] + "\n...(truncated)"
+
+
+def _emit_parent_event(parent: TaskMemory, event: AgentEvent) -> None:
+    parent.record_event(event)
+    sink = parent.subagent_event_sink
+    if sink is not None:
+        sink(event)
+
+
+def merge_subagent_buffers(parent: TaskMemory, buffers: list[SubagentRunBuffer]) -> None:
+    for buffer in buffers:
+        if not buffer.events:
+            continue
+        parent.record_events(buffer.events)
+        sink = parent.subagent_event_sink
+        if sink is not None:
+            for event in buffer.events:
+                sink(event)
+
+
+def _ensure_message_bus(parent: TaskMemory) -> AgentMessageBus:
+    if parent.message_bus is None:
+        parent.message_bus = AgentMessageBus.create(session_id=parent.session_id)
+    return parent.message_bus
+
+
+def _store_recent_run(parent: TaskMemory, run_id: str | None, results: list[SubagentResult]) -> None:
+    if not run_id:
+        return
+    parent.recent_subagent_run = {
+        "run_id": run_id,
+        "results": [
+            {
+                "role": r.role,
+                "task": r.task,
+                "summary": r.summary,
+                "success": r.success,
+                "handoff": r.handoff,
+            }
+            for r in results
+        ],
+    }
+
+
+def _maybe_auto_arbitrate(parent: TaskMemory, results: list[SubagentResult]) -> str | None:
+    settings = get_settings()
+    if not settings.multi_agent_auto_arbitrate or not settings.multi_agent_arbitration_enabled:
+        return None
+    if len(results) < 2:
+        return None
+    from agent.multi.arbitration import arbitrate_results, detect_conflicts, format_arbitration_section
+
+    conflicts = detect_conflicts(results, parent.message_bus)
+    arbitration = arbitrate_results(results, conflicts, bus=parent.message_bus)
+    text = format_arbitration_section(arbitration)
+    parent.last_arbitration_text = text
+    return text
+
+
+def _child_event_sink(
+    buffer: SubagentRunBuffer,
+    role: str,
+    depth: int,
+) -> Callable[[AgentEvent], None]:
+    def sink(child_event: AgentEvent) -> None:
+        if child_event.type not in {"thought", "tool_call", "tool_result", "final", "error"}:
+            return
+        buffer.events.append(
+            AgentEvent(
+                type="subagent_step",
+                content=child_event.content,
+                metadata={
+                    "role": role,
+                    "depth": depth,
+                    "sub_type": child_event.type,
+                    **child_event.metadata,
+                },
+            )
+        )
+
+    return sink
+
+
+def _execute_coder_cli_subagent(
+    *,
+    task: str,
+    parent_memory: TaskMemory,
+    model: str | None = None,
+    context: str | None = None,
+    run_id: str | None = None,
+) -> tuple[SubagentResult, SubagentRunBuffer, TaskMemory]:
+    from agent.coder_cli.runner import is_coder_cli_available, parse_cli_output, run_coder_cli
+
+    settings = get_settings()
+    role = "coder"
+    depth = parent_memory.subagent_depth + 1
+    buffer = SubagentRunBuffer(role=role, task=task, depth=depth)
+
+    available, detail = is_coder_cli_available()
+    if not available:
+        buffer.events.append(
+            AgentEvent(
+                type="subagent_done",
+                content=detail,
+                metadata={"role": role, "depth": depth, "success": False},
+            )
+        )
+        return (
+            SubagentResult(
+                role=role,
+                task=task,
+                success=False,
+                summary="",
+                error=detail,
+                buffer=buffer,
+            ),
+            buffer,
+            TaskMemory(subagent_depth=depth),
+        )
+
+    effective_run_id = run_id or parent_memory.current_subagent_run_id or uuid.uuid4().hex[:12]
+    sub_mem = TaskMemory(
+        subagent_depth=depth,
+        session_id=parent_memory.session_id,
+        active_model=model or parent_memory.active_model,
+        current_subagent_run_id=effective_run_id,
+        subagent_role=role,
+    )
+
+    child_trace_id: str | None = None
+    if settings.trace_enabled:
+        from agent.trace.store import start_run_trace
+
+        child_trace_id = start_run_trace(
+            session_id=parent_memory.session_id,
+            goal=task,
+            model=model or parent_memory.active_model or settings.default_model,
+            parent_run_id=parent_memory.trace_run_id,
+            role=role,
+            depth=depth,
+            kind="subagent",
+        )
+        sub_mem.trace_run_id = child_trace_id
+
+    buffer.events.append(
+        AgentEvent(
+            type="subagent_start",
+            content=task,
+            metadata={
+                "role": role,
+                "depth": depth,
+                "model": model or parent_memory.active_model,
+                "run_id": child_trace_id or effective_run_id,
+                "engine": "coder_cli",
+            },
+        )
+    )
+
+    success, raw_output, exit_code = run_coder_cli(
+        task=task,
+        context=context,
+        model=model or parent_memory.active_model,
+        memory=parent_memory,
+    )
+    handoff = parse_cli_output(raw_output)
+    summary_text = str(handoff.get("summary") or raw_output).strip()
+    if not summary_text and not success:
+        summary_text = raw_output.strip() or "Coder subagent failed."
+    summary = _truncate(summary_text, settings.tool_result_max_chars)
+    ok = success and bool(summary_text)
+    error = None if ok else (raw_output.strip() or "Coder subagent failed.")
+
+    result = SubagentResult(
+        role=role,
+        task=task,
+        success=ok,
+        summary=summary,
+        error=error,
+        buffer=buffer,
+        run_id=child_trace_id or effective_run_id,
+        handoff=handoff,
+    )
+
+    buffer.events.append(
+        AgentEvent(
+            type="subagent_done",
+            content=summary[:200],
+            metadata={
+                "role": role,
+                "depth": depth,
+                "success": ok,
+                "run_id": child_trace_id or effective_run_id,
+                "exit_code": exit_code,
+                "engine": "coder_cli",
+            },
+        )
+    )
+    return result, buffer, sub_mem
+
+
+def _execute_subagent(
+    *,
+    task: str,
+    role: str,
+    parent_memory: TaskMemory,
+    model: str | None = None,
+    context: str | None = None,
+    approval_callback: ApprovalCallback | None = None,
+    ask_user_callback: Callable[[str], str | None] | None = None,
+    run_id: str | None = None,
+) -> tuple[SubagentResult, SubagentRunBuffer, TaskMemory]:
+    settings = get_settings()
+    role = normalize_role(role)
+    depth = parent_memory.subagent_depth + 1
+    buffer = SubagentRunBuffer(role=role, task=task, depth=depth)
+
+    if parent_memory.subagent_depth >= settings.subagent_max_depth:
+        error = (
+            f"Subagent nesting limit reached (max depth {settings.subagent_max_depth}). "
+            "Complete this work directly without spawning."
+        )
+        buffer.events.append(
+            AgentEvent(
+                type="subagent_done",
+                content=error,
+                metadata={"role": role, "depth": depth, "success": False},
+            )
+        )
+        return (
+            SubagentResult(role=role, task=task, success=False, summary="", error=error, buffer=buffer),
+            buffer,
+            TaskMemory(subagent_depth=depth),
+        )
+
+    if role == "coder" and settings.coder_cli_enabled:
+        from agent.coder_cli.runner import is_coder_cli_available
+
+        available, _detail = is_coder_cli_available()
+        if available:
+            return _execute_coder_cli_subagent(
+                task=task,
+                parent_memory=parent_memory,
+                model=model,
+                context=context,
+                run_id=run_id,
+            )
+
+    effective_run_id = run_id or parent_memory.current_subagent_run_id
+    agent_id: str | None = None
+    message_bus = parent_memory.message_bus
+    if settings.multi_agent_bus_enabled:
+        message_bus = _ensure_message_bus(parent_memory)
+        if not effective_run_id:
+            effective_run_id = uuid.uuid4().hex[:12]
+        agent_id = uuid.uuid4().hex[:8]
+
+    registry = build_subagent_registry(role, depth=parent_memory.subagent_depth)
+    sub_mem = TaskMemory(
+        subagent_depth=depth,
+        session_id=parent_memory.session_id,
+        browser_session_id=parent_memory.browser_session_id,
+        approval_callback=approval_callback or parent_memory.approval_callback,
+        ask_user_callback=ask_user_callback or parent_memory.ask_user_callback,
+        session_goal=parent_memory.session_goal,
+        active_model=model or parent_memory.active_model,
+        message_bus=message_bus,
+        current_subagent_run_id=effective_run_id,
+        subagent_agent_id=agent_id,
+        subagent_role=role,
+    )
+    sub_mem.messages.append({
+        "role": "system",
+        "content": build_role_system_prompt(role, task, context),
+    })
+    sub_mem.add_user_message(task)
+
+    child_trace_id: str | None = None
+    if settings.trace_enabled:
+        from agent.trace.store import start_run_trace
+
+        child_trace_id = start_run_trace(
+            session_id=parent_memory.session_id,
+            goal=task,
+            model=model or parent_memory.active_model or settings.default_model,
+            parent_run_id=parent_memory.trace_run_id,
+            role=role,
+            depth=depth,
+            kind="subagent",
+        )
+        sub_mem.trace_run_id = child_trace_id
+
+    buffer.events.append(
+        AgentEvent(
+            type="subagent_start",
+            content=task,
+            metadata={
+                "role": role,
+                "depth": depth,
+                "model": model or parent_memory.active_model,
+                "run_id": effective_run_id,
+                "agent_id": agent_id,
+            },
+        )
+    )
+
+    child_sink = _child_event_sink(buffer, role, depth)
+    from agent.loop import AgentLoop
+
+    loop = AgentLoop(
+        model=model or parent_memory.active_model,
+        registry=registry,
+        max_steps=settings.subagent_max_steps,
+        approval_callback=sub_mem.approval_callback,
+        ask_user_callback=sub_mem.ask_user_callback,
+        subagent_mode=True,
+    )
+
+    try:
+        for event in loop.run_subagent_stream(task, sub_mem):
+            child_sink(event)
+    except Exception as exc:
+        result = SubagentResult(
+            role=role,
+            task=task,
+            success=False,
+            summary="",
+            error=str(exc),
+            buffer=buffer,
+            run_id=effective_run_id,
+        )
+        buffer.events.append(
+            AgentEvent(
+                type="subagent_done",
+                content=result.error or "Subagent failed",
+                metadata={"role": role, "depth": depth, "success": False},
+            )
+        )
+        return result, buffer, sub_mem
+
+    if sub_mem.pending is not None:
+        summary = "Subagent paused waiting for user interaction."
+        success = False
+        raw_summary = summary
+    else:
+        raw_summary = sub_mem.get_final_answer() or "Subagent finished without a final answer."
+        summary = raw_summary
+        success = sub_mem.get_final_answer() is not None
+
+    from agent.multi.handoff import parse_handoff
+
+    handoff = parse_handoff(raw_summary if success else summary)
+    summary = _truncate(str(handoff.get("summary") or summary), settings.tool_result_max_chars)
+    result = SubagentResult(
+        role=role,
+        task=task,
+        success=success,
+        summary=summary,
+        error=None if success else "Subagent did not produce a final answer.",
+        buffer=buffer,
+        run_id=child_trace_id or effective_run_id,
+        handoff=handoff,
+    )
+
+    buffer.events.append(
+        AgentEvent(
+            type="subagent_done",
+            content=summary[:200],
+            metadata={
+                "role": role,
+                "depth": depth,
+                "success": success,
+                "run_id": child_trace_id or effective_run_id,
+            },
+        )
+    )
+    return result, buffer, sub_mem
+
+
+def run_subagent(
+    *,
+    task: str,
+    role: str,
+    parent_memory: TaskMemory,
+    model: str | None = None,
+    context: str | None = None,
+    approval_callback: ApprovalCallback | None = None,
+    ask_user_callback: Callable[[str], str | None] | None = None,
+) -> SubagentResult:
+    settings = get_settings()
+    run_id: str | None = None
+    if settings.multi_agent_bus_enabled:
+        _ensure_message_bus(parent_memory)
+        run_id = uuid.uuid4().hex[:12]
+        parent_memory.current_subagent_run_id = run_id
+
+    result, buffer, sub_mem = _execute_subagent(
+        task=task,
+        role=role,
+        parent_memory=parent_memory,
+        model=model,
+        context=context,
+        approval_callback=approval_callback,
+        ask_user_callback=ask_user_callback,
+        run_id=run_id,
+    )
+    merge_subagent_buffers(parent_memory, [buffer])
+    from agent.goal.integration import accumulate_subagent_usage
+
+    accumulate_subagent_usage(parent_memory, [sub_mem])
+    _store_recent_run(parent_memory, result.run_id, [result])
+    return result
+
+
+def run_subagents_parallel(
+    tasks: list[SubagentSpec],
+    *,
+    parent_memory: TaskMemory,
+    approval_callback: ApprovalCallback | None = None,
+    ask_user_callback: Callable[[str], str | None] | None = None,
+) -> list[SubagentResult]:
+    settings = get_settings()
+    if not tasks:
+        return []
+
+    run_id: str | None = None
+    if settings.multi_agent_bus_enabled:
+        _ensure_message_bus(parent_memory)
+        run_id = uuid.uuid4().hex[:12]
+        parent_memory.current_subagent_run_id = run_id
+
+    if settings.require_tool_approval or len(tasks) == 1:
+        results: list[SubagentResult] = []
+        sub_memories: list[TaskMemory] = []
+        for spec in tasks:
+            result, buffer, sub_mem = _execute_subagent(
+                task=spec.task,
+                role=spec.role,
+                context=spec.context,
+                model=spec.model,
+                parent_memory=parent_memory,
+                approval_callback=approval_callback,
+                ask_user_callback=ask_user_callback,
+                run_id=run_id,
+            )
+            merge_subagent_buffers(parent_memory, [buffer])
+            results.append(result)
+            sub_memories.append(sub_mem)
+        from agent.goal.integration import accumulate_subagent_usage
+
+        accumulate_subagent_usage(parent_memory, sub_memories)
+        _store_recent_run(parent_memory, run_id or (results[0].run_id if results else None), results)
+        parent_memory.current_subagent_run_id = run_id
+        return results
+
+    workers = min(settings.subagent_max_parallel, len(tasks))
+    results: list[SubagentResult | None] = [None] * len(tasks)
+    buffers: list[SubagentRunBuffer | None] = [None] * len(tasks)
+    sub_memories: list[TaskMemory | None] = [None] * len(tasks)
+
+    def _run_index(index: int, spec: SubagentSpec) -> None:
+        result, buffer, sub_mem = _execute_subagent(
+            task=spec.task,
+            role=spec.role,
+            context=spec.context,
+            model=spec.model,
+            parent_memory=parent_memory,
+            approval_callback=approval_callback,
+            ask_user_callback=ask_user_callback,
+            run_id=run_id,
+        )
+        results[index] = result
+        buffers[index] = buffer
+        sub_memories[index] = sub_mem
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(_run_index, index, spec)
+            for index, spec in enumerate(tasks)
+        ]
+        for future in as_completed(futures):
+            future.result()
+
+    ordered_buffers = [b for b in buffers if b is not None]
+    merge_subagent_buffers(parent_memory, ordered_buffers)
+
+    from agent.goal.integration import accumulate_subagent_usage
+
+    accumulate_subagent_usage(
+        parent_memory,
+        [m for m in sub_memories if m is not None],
+    )
+
+    final_results = [r for r in results if r is not None]
+    _store_recent_run(parent_memory, run_id, final_results)
+    parent_memory.current_subagent_run_id = run_id
+    return final_results
+
+
+def format_spawn_output(results: list[SubagentResult], parent: TaskMemory) -> str:
+    from agent.multi.handoff import format_handoff_json
+
+    lines: list[str] = []
+    for result in results:
+        if result.success:
+            lines.append(f"[{result.role}] {result.summary}")
+        else:
+            lines.append(f"[{result.role}] FAILED: {result.error or result.summary}")
+        if isinstance(result.handoff, dict) and result.handoff:
+            lines.append("--- Handoff (JSON) ---")
+            lines.append(format_handoff_json(result.handoff))
+    if results and results[0].run_id:
+        lines.append(f"(run_id: {results[0].run_id})")
+    arbitration = _maybe_auto_arbitrate(parent, results)
+    if arbitration:
+        lines.append(arbitration)
+    return "\n\n".join(lines)

@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+from agent.memory import PendingInteraction, TaskMemory
+
+
+def apply_approval(memory: TaskMemory, approved: bool) -> None:
+    if memory.pending is None or memory.pending.kind != "approval":
+        raise ValueError("No pending approval on this session.")
+    from agent.security.audit import log_approval_decision
+
+    tool_name = str(memory.pending.tool_call.get("name", ""))
+    log_approval_decision(
+        tool=tool_name,
+        approved=approved,
+        session_id=memory.session_id,
+        run_id=memory.trace_run_id,
+    )
+    memory.pending.approved = approved
+
+
+def apply_answer(memory: TaskMemory, answer: str) -> None:
+    if memory.pending is None or memory.pending.kind != "ask_user":
+        raise ValueError("No pending question on this session.")
+    memory.pending.answer = answer.strip()
+
+
+def clear_pending(memory: TaskMemory) -> None:
+    memory.pending = None

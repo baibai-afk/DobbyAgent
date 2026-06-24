@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel
+
+
+class ChatStreamRequest(BaseModel):
+    message: str
+    session_id: str | None = None
+    model: str | None = None
+    prompt_profile: str | None = None
+    resume: bool = False
+    goal_mode: bool = False
+
+
+class ChatResumeRequest(BaseModel):
+    session_id: str
+    approved: bool | None = None
+    answer: str | None = None
+
+
+class SessionCreateRequest(BaseModel):
+    title: str = "New task"
+
+
+class SkillInitRequest(BaseModel):
+    name: str
+    description: str = ""
+
+
+class PluginToggleRequest(BaseModel):
+    name: str
+    enabled: bool
+
+
+class PluginInstallRequest(BaseModel):
+    source: str
+
+
+class ScheduleCreateRequest(BaseModel):
+    name: str
+    cron: str
+    prompt: str = ""
+    template: str | None = None
+    enabled: bool = True
+
+
+class SchedulePatchRequest(BaseModel):
+    enabled: bool | None = None
+    cron: str | None = None
+    prompt: str | None = None
+
+
+class KbUploadRequest(BaseModel):
+    paths: list[str]
+    collection: str = "default"
+
+
+class SessionAttachRequest(BaseModel):
+    paths: list[str]
+
+
+class SettingsPatchRequest(BaseModel):
+    openai_api_key: str | None = None
+    anthropic_api_key: str | None = None
+    deepseek_api_key: str | None = None
+    default_model: str | None = None
+    workspace_root: str | None = None
+
+
+class MemoryExportRequest(BaseModel):
+    filename: str | None = None
+
+
+class GoalActionRequest(BaseModel):
+    action: Literal["start", "pause", "resume", "status", "cancel"]
+    description: str = ""

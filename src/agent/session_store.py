@@ -1,0 +1,451 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from agent.config import get_settings
+from agent.goal.store import deserialize_goal, serialize_goal
+from agent.memory import AgentEvent, PendingInteraction, TaskMemory
+from agent.ingest.inbox import Attachment
+from agent.reasoning.plan import PlanNode
+
+
+def _serialize_plan(nodes: list[PlanNode], reasoning: str) -> str | None:
+    if not nodes:
+        return None
+    return json.dumps(
+        {"reasoning": reasoning, "nodes": [n.to_dict() for n in nodes]},
+        ensure_ascii=False,
+    )
+
+
+def _deserialize_plan(data: str | None) -> tuple[list[PlanNode], str]:
+    if not data:
+        return [], ""
+    payload = json.loads(data)
+    if not isinstance(payload, dict):
+        return [], ""
+    nodes = [
+        PlanNode.from_dict(item)
+        for item in payload.get("nodes", [])
+        if isinstance(item, dict)
+    ]
+    return nodes, str(payload.get("reasoning", ""))
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(session_meta)")}
+    if "pending_json" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN pending_json TEXT")
+    if "resume_step" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN resume_step INTEGER NOT NULL DEFAULT 1")
+    if "loaded_skills_json" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN loaded_skills_json TEXT NOT NULL DEFAULT '[]'")
+    if "goal_json" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN goal_json TEXT")
+    if "attachments_json" not in columns:
+        conn.execute(
+            "ALTER TABLE session_meta ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "plan_json" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN plan_json TEXT")
+    if "paor_json" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN paor_json TEXT")
+    if "prompt_profile" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN prompt_profile TEXT")
+    if "output_format" not in columns:
+        conn.execute("ALTER TABLE session_meta ADD COLUMN output_format TEXT")
+
+
+def _serialize_paor(memory: TaskMemory) -> str:
+    return json.dumps(
+        {
+            "last_observation": memory.last_observation,
+            "last_reflection": memory.last_reflection,
+            "loop_phase": memory.loop_phase,
+            "replan_count": memory.replan_count,
+            "last_full_replan_step": memory.last_full_replan_step,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _deserialize_paor(data: str | None, mem: TaskMemory) -> None:
+    if not data:
+        return
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(payload, dict):
+        return
+    mem.last_observation = str(payload.get("last_observation", "") or "")
+    mem.last_reflection = str(payload.get("last_reflection", "") or "")
+    mem.loop_phase = str(payload.get("loop_phase", "act") or "act")
+    mem.replan_count = int(payload.get("replan_count", 0) or 0)
+    mem.last_full_replan_step = int(payload.get("last_full_replan_step", 0) or 0)
+
+
+def _serialize_attachments(attachments: list[Attachment]) -> str:
+    return json.dumps([a.to_dict() for a in attachments], ensure_ascii=False)
+
+
+def _deserialize_attachments(data: str | None) -> list[Attachment]:
+    if not data:
+        return []
+    payload = json.loads(data)
+    if not isinstance(payload, list):
+        return []
+    return [Attachment.from_dict(item) for item in payload if isinstance(item, dict)]
+
+
+def _serialize_pending(pending: PendingInteraction | None) -> str | None:
+    if pending is None:
+        return None
+    return json.dumps(
+        {
+            "kind": pending.kind,
+            "tool_call": pending.tool_call,
+            "step": pending.step,
+            "assistant_content": pending.assistant_content,
+            "remaining_calls": pending.remaining_calls,
+            "approved": pending.approved,
+            "answer": pending.answer,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _deserialize_pending(data: str | None) -> PendingInteraction | None:
+    if not data:
+        return None
+    payload = json.loads(data)
+    return PendingInteraction(
+        kind=payload["kind"],
+        tool_call=payload["tool_call"],
+        step=payload["step"],
+        assistant_content=payload.get("assistant_content"),
+        remaining_calls=payload.get("remaining_calls", []),
+        approved=payload.get("approved"),
+        answer=payload.get("answer"),
+    )
+
+
+def _db_path() -> Path:
+    settings = get_settings()
+    path = settings.resolve_workspace() / ".agent" / "sessions.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def sessions_db_path() -> Path:
+    return _db_path()
+
+
+@contextmanager
+def _db() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(_db_path())
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with _db() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                idx INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                idx INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                metadata TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS session_meta (
+                session_id TEXT PRIMARY KEY,
+                subtasks TEXT NOT NULL DEFAULT '[]',
+                tool_failures TEXT NOT NULL DEFAULT '{}',
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            """
+        )
+        _migrate_schema(conn)
+
+
+def create_session(title: str = "New task") -> str:
+    init_db()
+    session_id = uuid.uuid4().hex[:12]
+    now = time.time()
+    with _db() as conn:
+        conn.execute(
+            "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (session_id, title, now, now),
+        )
+        conn.execute(
+            "INSERT INTO session_meta (session_id, subtasks, tool_failures) VALUES (?, '[]', '{}')",
+            (session_id,),
+        )
+    return session_id
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    init_db()
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def resolve_session_id(prefix: str) -> str:
+    matches = [row["id"] for row in list_sessions() if str(row["id"]).startswith(prefix)]
+    if not matches:
+        raise ValueError(f"Session not found: {prefix}")
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous session id prefix: {prefix}")
+    return matches[0]
+
+
+def delete_session(session_id: str) -> None:
+    init_db()
+    with _db() as conn:
+        conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+
+
+def load_session(session_id: str) -> TaskMemory | None:
+    init_db()
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT id, title FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if row is None:
+            return None
+
+        messages = [
+            json.loads(r["payload"])
+            for r in conn.execute(
+                "SELECT payload FROM messages WHERE session_id = ? ORDER BY idx",
+                (session_id,),
+            )
+        ]
+        events = [
+            AgentEvent(
+                type=r["type"],
+                content=r["content"],
+                metadata=json.loads(r["metadata"]),
+            )
+            for r in conn.execute(
+                "SELECT type, content, metadata FROM events WHERE session_id = ? ORDER BY idx",
+                (session_id,),
+            )
+        ]
+        meta = conn.execute(
+            "SELECT subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format FROM session_meta WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+
+    mem = TaskMemory(
+        messages=messages,
+        events=events,
+        session_id=session_id,
+        title=row["title"],
+    )
+    mem.saved_message_count = len(messages)
+    mem.saved_event_count = len(events)
+    if meta:
+        mem.subtasks = json.loads(meta["subtasks"])
+        mem.tool_failures = json.loads(meta["tool_failures"])
+        mem.pending = _deserialize_pending(meta["pending_json"])
+        mem.resume_step = int(meta["resume_step"] or 1)
+        mem.loaded_skills = json.loads(meta["loaded_skills_json"] or "[]")
+        mem.session_goal = deserialize_goal(meta["goal_json"])
+        raw_attachments = meta["attachments_json"] if "attachments_json" in meta.keys() else "[]"
+        mem.attachments = _deserialize_attachments(raw_attachments)
+        raw_plan = meta["plan_json"] if "plan_json" in meta.keys() else None
+        mem.plan_nodes, mem.plan_reasoning = _deserialize_plan(raw_plan)
+        raw_paor = meta["paor_json"] if "paor_json" in meta.keys() else None
+        _deserialize_paor(raw_paor, mem)
+        raw_profile = meta["prompt_profile"] if "prompt_profile" in meta.keys() else None
+        if raw_profile:
+            mem.prompt_profile = str(raw_profile)
+        raw_format = meta["output_format"] if "output_format" in meta.keys() else None
+        if raw_format:
+            mem.output_format = str(raw_format)
+    return mem
+
+
+def save_session(memory: TaskMemory, *, force: bool = False) -> None:
+    if not memory.session_id:
+        memory.session_id = create_session(memory.title or "New task")
+
+    init_db()
+    session_id = memory.session_id
+    now = time.time()
+    title = memory.title or "New task"
+
+    with _db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (title, now, session_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (session_id, title, now, now),
+            )
+
+        if memory.messages:
+            conn.execute(
+                "UPDATE messages SET payload = ? WHERE session_id = ? AND idx = 0",
+                (
+                    json.dumps(memory.messages[0], ensure_ascii=False),
+                    session_id,
+                ),
+            )
+
+        msg_start = memory.saved_message_count
+        if msg_start < len(memory.messages):
+            conn.executemany(
+                "INSERT INTO messages (session_id, idx, payload) VALUES (?, ?, ?)",
+                [
+                    (session_id, i, json.dumps(msg, ensure_ascii=False))
+                    for i, msg in enumerate(memory.messages[msg_start:], start=msg_start)
+                ],
+            )
+
+        evt_start = memory.saved_event_count
+        if evt_start < len(memory.events):
+            conn.executemany(
+                "INSERT INTO events (session_id, idx, type, content, metadata) VALUES (?, ?, ?, ?, ?)",
+                [
+                    (
+                        session_id,
+                        i,
+                        event.type,
+                        event.content,
+                        json.dumps(event.metadata, ensure_ascii=False),
+                    )
+                    for i, event in enumerate(memory.events[evt_start:], start=evt_start)
+                ],
+            )
+
+        conn.execute(
+            """
+            INSERT INTO session_meta (session_id, subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                subtasks = excluded.subtasks,
+                tool_failures = excluded.tool_failures,
+                pending_json = excluded.pending_json,
+                resume_step = excluded.resume_step,
+                loaded_skills_json = excluded.loaded_skills_json,
+                goal_json = excluded.goal_json,
+                attachments_json = excluded.attachments_json,
+                plan_json = excluded.plan_json,
+                paor_json = excluded.paor_json,
+                prompt_profile = excluded.prompt_profile,
+                output_format = excluded.output_format
+            """,
+            (
+                session_id,
+                json.dumps(memory.subtasks, ensure_ascii=False),
+                json.dumps(memory.tool_failures, ensure_ascii=False),
+                _serialize_pending(memory.pending),
+                memory.resume_step,
+                json.dumps(memory.loaded_skills, ensure_ascii=False),
+                serialize_goal(memory.session_goal),
+                _serialize_attachments(memory.attachments),
+                _serialize_plan(memory.plan_nodes, memory.plan_reasoning),
+                _serialize_paor(memory),
+                memory.prompt_profile,
+                memory.output_format,
+            ),
+        )
+
+    memory.saved_message_count = len(memory.messages)
+    memory.saved_event_count = len(memory.events)
+
+
+def get_session_detail(session_id: str) -> dict[str, Any] | None:
+    memory = load_session(session_id)
+    if memory is None:
+        return None
+
+    # Rebuild user turns from messages/events
+    turns: list[dict[str, Any]] = []
+    user_messages = [m["content"] for m in memory.messages if m.get("role") == "user"]
+    agent_event_groups: list[list[AgentEvent]] = []
+    current_group: list[AgentEvent] = []
+
+    for event in memory.events:
+        if event.type == "final":
+            current_group.append(event)
+            agent_event_groups.append(current_group)
+            current_group = []
+        elif event.type in {"error", "step_limit"}:
+            current_group.append(event)
+            agent_event_groups.append(current_group)
+            current_group = []
+        else:
+            current_group.append(event)
+
+    if current_group:
+        agent_event_groups.append(current_group)
+
+    for i, user_text in enumerate(user_messages):
+        turns.append({"role": "user", "content": user_text})
+        if i < len(agent_event_groups):
+            group = agent_event_groups[i]
+            final = next((e for e in reversed(group) if e.type == "final"), None)
+            answer = final.content if final else (
+                next((e.content for e in reversed(group) if e.type == "error"), "Task incomplete")
+            )
+            turns.append(
+                {
+                    "role": "agent",
+                    "content": answer,
+                    "events": [
+                        {"type": e.type, "content": e.content, "metadata": e.metadata}
+                        for e in group
+                        if e.type != "final"
+                    ],
+                }
+            )
+
+    return {
+        "session_id": session_id,
+        "title": memory.title,
+        "turns": turns,
+        "events": [
+            {"type": e.type, "content": e.content, "metadata": e.metadata}
+            for e in memory.events
+        ],
+    }

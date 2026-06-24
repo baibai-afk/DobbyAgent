@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NSSM service reference for Orion Agent schedule daemon.
+
+  Prefer install-daemon.bat on Windows. Manual NSSM example:
+
+    nssm install TaskAgentSchedule ^
+      "C:\path\to\AGENT\.venv\Scripts\agent.exe" ^
+      "schedule" "daemon"
+
+    nssm set TaskAgentSchedule AppDirectory "C:\path\to\AGENT"
+    nssm set TaskAgentSchedule AppEnvironmentExtra "PYTHONPATH=C:\path\to\AGENT\src"
+    nssm set TaskAgentSchedule AppStdout "C:\path\to\AGENT\.agent\logs\schedule-stdout.log"
+    nssm set TaskAgentSchedule AppStderr "C:\path\to\AGENT\.agent\logs\schedule-stderr.log"
+    nssm set TaskAgentSchedule Start SERVICE_AUTO_START
+-->
+<service name="TaskAgentSchedule">
+  <executable>%PROJECT_ROOT%\.venv\Scripts\agent.exe</executable>
+  <arguments>schedule daemon</arguments>
+  <directory>%PROJECT_ROOT%</directory>
+  <stdout>%PROJECT_ROOT%\.agent\logs\schedule-stdout.log</stdout>
+  <stderr>%PROJECT_ROOT%\.agent\logs\schedule-stderr.log</stderr>
+</service>

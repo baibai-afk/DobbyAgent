@@ -1,0 +1,1 @@
+Summarize what the demo-pack plugin provides and list installed skills and prompt profiles.

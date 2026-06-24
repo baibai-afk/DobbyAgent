@@ -1,0 +1,146 @@
+import { NavLink, useNavigate } from "react-router-dom";
+import {
+  MessageSquare,
+  Wand2,
+  Brain,
+  BookOpen,
+  Clock,
+  Puzzle,
+  Settings,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { createSession, deleteSession, listSessions } from "../api/client";
+import { useChatContext } from "../context/ChatContext";
+import { OrionLogo } from "../components/OrionLogo";
+
+const NAV = [
+  { to: "/", label: "对话", icon: MessageSquare },
+  { to: "/skills", label: "技能", icon: Wand2 },
+  { to: "/memory", label: "记忆", icon: Brain },
+  { to: "/kb", label: "知识库", icon: BookOpen },
+  { to: "/schedule", label: "调度", icon: Clock },
+  { to: "/plugins", label: "插件", icon: Puzzle },
+  { to: "/settings", label: "设置", icon: Settings },
+];
+
+export function Sidebar() {
+  const navigate = useNavigate();
+  const { sessionId, setSessionId } = useChatContext();
+  const [recent, setRecent] = useState<Array<{ id: string; title: string }>>([]);
+  const [query, setQuery] = useState("");
+
+  const reload = () =>
+    listSessions(10)
+      .then(setRecent)
+      .catch(() => setRecent([]));
+
+  useEffect(() => {
+    reload();
+  }, [sessionId]);
+
+  const onNewTask = async () => {
+    const row = await createSession("New task");
+    setSessionId(row.session_id);
+    navigate("/");
+    reload();
+  };
+
+  const onDeleteTask = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm("确定删除该任务？")) return;
+    try {
+      await deleteSession(id);
+      if (sessionId === id) setSessionId(null);
+      reload();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const filtered = recent.filter((s) =>
+    (s.title || "").toLowerCase().includes(query.toLowerCase())
+  );
+
+  return (
+    <aside className="w-64 shrink-0 flex flex-col border-r border-border bg-[#FAFBFC] h-full">
+      <div className="p-4 border-b border-border">
+        <div className="flex items-center gap-2 mb-3">
+          <div className="w-8 h-8 rounded-lg bg-emerald-950/90 flex items-center justify-center shrink-0">
+            <OrionLogo size={28} />
+          </div>
+          <div>
+            <div className="font-semibold text-sm">Orion Agent</div>
+            <div className="text-xs text-muted">v0.1.0</div>
+          </div>
+        </div>
+        <div className="relative">
+          <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted" />
+          <input
+            className="w-full pl-8 pr-2 py-2 text-sm rounded-lg border border-border bg-white"
+            placeholder="搜索任务"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <button
+          onClick={onNewTask}
+          className="mt-3 w-full flex items-center justify-center gap-1 py-2 rounded-lg border border-border bg-white hover:bg-gray-50 text-sm"
+        >
+          <Plus className="w-4 h-4" /> 新建任务
+        </button>
+      </div>
+
+      <nav className="p-2 flex-1 overflow-y-auto">
+        {NAV.map(({ to, label, icon: Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={to === "/"}
+            className={({ isActive }) =>
+              `flex items-center gap-2 px-3 py-2 rounded-lg text-sm mb-0.5 ${
+                isActive ? "bg-gray-900 text-white" : "text-gray-700 hover:bg-gray-100"
+              }`
+            }
+          >
+            <Icon className="w-4 h-4" />
+            {label}
+          </NavLink>
+        ))}
+
+        <div className="mt-4 px-3 text-xs font-medium text-muted uppercase">最近任务</div>
+        <div className="mt-1 space-y-0.5">
+          {filtered.map((s) => (
+            <div
+              key={s.id}
+              className={`group flex items-center gap-1 rounded-lg ${
+                sessionId === s.id ? "bg-blue-50" : "hover:bg-gray-100"
+              }`}
+            >
+              <button
+                onClick={() => {
+                  setSessionId(s.id);
+                  navigate("/");
+                }}
+                className={`flex-1 text-left px-3 py-2 text-sm truncate ${
+                  sessionId === s.id ? "text-blue-700" : "text-gray-700"
+                }`}
+              >
+                {s.title || s.id}
+              </button>
+              <button
+                onClick={(e) => void onDeleteTask(s.id, e)}
+                className="shrink-0 p-1.5 mr-1 rounded opacity-0 group-hover:opacity-100 text-muted hover:text-red-600 hover:bg-red-50"
+                title="删除任务"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </nav>
+    </aside>
+  );
+}

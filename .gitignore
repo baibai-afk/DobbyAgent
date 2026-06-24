@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Web
+web/node_modules/
+web/dist/
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/node_modules/
+desktop/electron/dist/
+desktop/release/
+
+# Test / cache
+.pytest_cache/
+
+# Agent artifacts
+hello.txt
+*.db
+.agent/

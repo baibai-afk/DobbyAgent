@@ -1,0 +1,16 @@
+{
+  "servers": {
+    "filesystem": {
+      "enabled": false,
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/AGENT"]
+    },
+    "remote_api": {
+      "enabled": false,
+      "transport": "streamable_http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {}
+    }
+  }
+}

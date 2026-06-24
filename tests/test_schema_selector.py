@@ -1,0 +1,91 @@
+import unittest
+from unittest.mock import MagicMock, patch
+
+from agent.config import reset_settings
+from agent.tools.base import Tool, ToolRegistry, ToolResult
+from agent.tools.schema_selector import select_tool_names
+
+
+class DummyTool(Tool):
+  name = "dummy"
+  description = "dummy tool"
+
+  def parameters_schema(self):
+    return {"type": "object", "properties": {}}
+
+  def run(self, **kwargs):
+    return ToolResult(success=True, output="ok")
+
+
+class TestSchemaSelector(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_settings()
+
+    def _registry(self, names: list[str]) -> ToolRegistry:
+        registry = ToolRegistry()
+        for name in names:
+            tool = DummyTool()
+            tool.name = name
+            tool.description = f"tool {name}"
+            registry.register(tool)
+        return registry
+
+    def test_core_tools_always_included(self) -> None:
+        registry = self._registry(["read_file", "finish_task", "mcp_a__ping", "mcp_b__pong"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            settings = mock_settings.return_value
+            settings.schema_mcp_max_tools = 1
+            settings.multi_agent_enabled = False
+            settings.schedule_enabled = False
+            settings.rag_enabled = False
+            settings.cross_memory_enabled = False
+            settings.templates_enabled = False
+            settings.web_search_enabled = False
+            settings.browser_enabled = False
+
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="hello",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("read_file", names)
+            self.assertIn("finish_task", names)
+            self.assertEqual(len([n for n in names if n.startswith("mcp_")]), 1)
+
+    def test_code_keywords_add_write_tools(self) -> None:
+        registry = self._registry(["read_file", "write_file", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            settings = mock_settings.return_value
+            settings.schema_mcp_max_tools = 8
+            settings.multi_agent_enabled = False
+            settings.schedule_enabled = False
+            settings.rag_enabled = False
+            settings.cross_memory_enabled = False
+            settings.templates_enabled = False
+            settings.web_search_enabled = False
+            settings.browser_enabled = False
+
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="fix the bug in code",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("write_file", names)
+
+    def test_openai_schemas_subset(self) -> None:
+        registry = self._registry(["read_file", "write_file", "finish_task"])
+        schemas = registry.openai_schemas(frozenset({"read_file", "finish_task"}))
+        names = {item["function"]["name"] for item in schemas}
+        self.assertEqual(names, {"read_file", "finish_task"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orion Agent Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <style>
+    :root { --bg: #0f1419; --panel: #1a2332; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --border: #30363d; --running: #238636; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+    nav.tabs { display: flex; gap: 0.35rem; }
+    nav.tabs button { background: transparent; border: 1px solid var(--border); }
+    nav.tabs button.active { background: var(--panel); border-color: var(--accent); }
+    input, button, select { background: var(--panel); color: var(--text); border: 1px solid var(--border); padding: 0.4rem 0.6rem; border-radius: 4px; }
+    button { cursor: pointer; }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 110px); }
+    aside { border-right: 1px solid var(--border); overflow-y: auto; padding: 0.5rem; }
+    section { padding: 1rem; overflow-y: auto; }
+    .list-item { padding: 0.6rem; border-radius: 6px; cursor: pointer; margin-bottom: 0.35rem; border: 1px solid transparent; }
+    .list-item:hover, .list-item.active { background: var(--panel); border-color: var(--border); }
+    .list-item.running { border-color: var(--running); box-shadow: inset 3px 0 0 var(--running); }
+    .list-item small { color: var(--muted); display: block; }
+    .event { padding: 0.5rem 0.75rem; margin-bottom: 0.4rem; border-left: 3px solid var(--muted); background: var(--panel); border-radius: 0 4px 4px 0; }
+    .event.thought { border-color: #a371f7; }
+    .event.tool_call { border-color: var(--accent); }
+    .event.tool_result { border-color: #3fb950; }
+    .event.final { border-color: #f0883e; }
+    .event.error { border-color: #f85149; }
+    .event.subagent_start, .event.subagent_done { border-color: #d2a8ff; }
+    .meta-bar { background: var(--panel); padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; }
+    .children-box { background: var(--panel); padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; }
+    .children-box a { color: var(--accent); cursor: pointer; display: block; margin: 0.25rem 0; }
+    .turn { margin-bottom: 1rem; padding: 0.75rem; background: var(--panel); border-radius: 6px; }
+    .turn-user { border-left: 3px solid var(--accent); }
+    .turn-agent { border-left: 3px solid #3fb950; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.45rem; border-bottom: 1px solid var(--border); }
+    pre { white-space: pre-wrap; word-break: break-word; margin: 0.25rem 0 0; font-size: 0.85rem; }
+    #mermaid-box { background: #fff; color: #111; padding: 1rem; border-radius: 6px; margin-top: 1rem; overflow-x: auto; }
+    .hint { color: var(--muted); font-size: 0.9rem; }
+    .live-badge { color: var(--running); font-size: 0.85rem; margin-left: 0.5rem; }
+    .toolbar { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Agent Dashboard</strong>
+    <input id="api-key" type="password" placeholder="API key" style="min-width:200px" />
+    <button id="btn-connect">Connect</button>
+    <nav class="tabs">
+      <button data-tab="runs" class="active">Runs</button>
+      <button data-tab="sessions">Sessions</button>
+      <button data-tab="schedules">Schedules</button>
+      <button data-tab="audit">Audit</button>
+    </nav>
+    <span class="hint">DASHBOARD_API_KEY · TRACE_ENABLED for runs</span>
+  </header>
+
+  <div id="tab-runs" class="tab-panel active">
+    <aside id="run-list"></aside>
+    <section>
+      <div id="meta-bar" class="meta-bar hint">Select a run</div>
+      <div id="children-box" class="children-box" hidden></div>
+      <div id="timeline"></div>
+      <div id="mermaid-box" hidden></div>
+    </section>
+  </div>
+
+  <div id="tab-sessions" class="tab-panel">
+    <aside id="session-list"></aside>
+    <section>
+      <div id="session-meta" class="meta-bar hint">Select a session</div>
+      <div id="session-timeline"></div>
+    </section>
+  </div>
+
+  <div id="tab-schedules" class="tab-panel">
+    <aside id="schedule-list"></aside>
+    <section>
+      <div id="schedule-meta" class="meta-bar hint">Select a job to filter run history</div>
+      <div id="schedule-runs"></div>
+    </section>
+  </div>
+
+  <div id="tab-audit" class="tab-panel">
+    <aside></aside>
+    <section>
+      <div class="toolbar">
+        <label>Event type
+          <select id="audit-event">
+            <option value="">All</option>
+            <option value="guardrail_block">guardrail_block</option>
+            <option value="tool_approval">tool_approval</option>
+            <option value="tool_denied">tool_denied</option>
+            <option value="operator_action">operator_action</option>
+          </select>
+        </label>
+        <label>Limit <input id="audit-limit" type="number" value="100" min="10" max="500" style="width:5rem" /></label>
+        <button id="btn-audit-load">Load</button>
+      </div>
+      <div id="audit-list"></div>
+    </section>
+  </div>
+
+  <script>
+    mermaid.initialize({ startOnLoad: false, theme: 'default' });
+    const keyInput = document.getElementById('api-key');
+    let activeTab = 'runs';
+    let activeRunId = null, activeMeta = null, eventSource = null, streamAfter = 0;
+    let activeSessionId = null, activeJobId = null;
+    let listRefreshTimer = null;
+
+    function authHeaders() {
+      const key = keyInput.value.trim();
+      return key ? { Authorization: 'Bearer ' + key } : {};
+    }
+    function streamKeyParam() {
+      const key = keyInput.value.trim();
+      return key ? '&key=' + encodeURIComponent(key) : '';
+    }
+    async function api(path) {
+      const res = await fetch(path, { headers: authHeaders() });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+    function escapeHtml(s) {
+      return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+    function eventClass(type) {
+      if (type.includes('thought')) return 'thought';
+      if (type === 'tool_call') return 'tool_call';
+      if (type === 'tool_result') return 'tool_result';
+      if (type === 'final') return 'final';
+      if (type === 'error') return 'error';
+      if (type.startsWith('subagent_')) return type;
+      return '';
+    }
+
+    document.querySelectorAll('nav.tabs button').forEach(btn => {
+      btn.onclick = () => switchTab(btn.dataset.tab);
+    });
+
+    function switchTab(name) {
+      activeTab = name;
+      document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+      if (name === 'sessions') loadSessions();
+      if (name === 'schedules') loadSchedules();
+      if (name === 'audit') loadAudit();
+    }
+
+    document.getElementById('btn-connect').onclick = async () => {
+      try {
+        if (activeTab === 'runs') await refreshRunList();
+        else if (activeTab === 'sessions') await loadSessions();
+        else if (activeTab === 'schedules') await loadSchedules();
+        else if (activeTab === 'audit') await loadAudit();
+        if (listRefreshTimer) clearInterval(listRefreshTimer);
+        listRefreshTimer = setInterval(() => { if (activeTab === 'runs') refreshRunList().catch(() => {}); }, 5000);
+      } catch (e) { alert('Error: ' + e.message); }
+    };
+
+    // --- Runs tab ---
+    function closeStream() {
+      if (eventSource) { eventSource.close(); eventSource = null; }
+    }
+    function renderRuns(runs) {
+      const el = document.getElementById('run-list');
+      el.innerHTML = '';
+      runs.forEach(run => {
+        const div = document.createElement('div');
+        div.className = 'list-item' + (run.run_id === activeRunId ? ' active' : '') + (run.status === 'running' ? ' running' : '');
+        const kind = run.kind === 'subagent' ? ' [sub]' : '';
+        div.innerHTML = `<strong>${run.status || '?'}${kind}</strong> ${(run.goal || '').slice(0, 40)}<small>${run.run_id}</small>`;
+        div.onclick = () => selectRun(run.run_id);
+        el.appendChild(div);
+      });
+    }
+    function appendEvent(container, ev, index) {
+      const div = document.createElement('div');
+      div.className = 'event ' + eventClass(ev.type);
+      const step = ev.metadata && ev.metadata.step != null ? ` step ${ev.metadata.step}` : '';
+      const num = index != null ? index + 1 : container.children.length + 1;
+      div.innerHTML = `<strong>#${num} ${ev.type}${step}</strong><pre>${escapeHtml(String(ev.content || '').slice(0, 2000))}</pre>`;
+      container.appendChild(div);
+    }
+    async function loadChildren(runId) {
+      const box = document.getElementById('children-box');
+      try {
+        const children = await api('/api/runs/' + runId + '/children');
+        if (!children.length) { box.hidden = true; return; }
+        box.hidden = false;
+        box.innerHTML = '<strong>Subagent runs</strong>';
+        children.forEach(child => {
+          const link = document.createElement('a');
+          link.textContent = `${child.status} (${child.role || '?'}): ${(child.goal || '').slice(0, 50)}`;
+          link.onclick = () => { switchTab('runs'); selectRun(child.run_id); };
+          box.appendChild(link);
+        });
+      } catch (_) { box.hidden = true; }
+    }
+    function startStream(runId) {
+      closeStream();
+      if (!activeMeta || activeMeta.status !== 'running') return;
+      eventSource = new EventSource('/api/runs/' + runId + '/stream?after=' + streamAfter + streamKeyParam());
+      eventSource.addEventListener('trace', (msg) => {
+        const ev = JSON.parse(msg.data);
+        appendEvent(document.getElementById('timeline'), ev, ev.step_index);
+        streamAfter = ev.step_index != null ? ev.step_index + 1 : streamAfter + 1;
+      });
+      eventSource.addEventListener('done', () => { closeStream(); refreshRunList().catch(() => {}); });
+      eventSource.addEventListener('error', () => closeStream());
+    }
+    async function selectRun(runId) {
+      closeStream();
+      activeRunId = runId; streamAfter = 0;
+      const data = await api('/api/runs/' + runId);
+      activeMeta = data.meta;
+      const live = data.meta.status === 'running' ? '<span class="live-badge">● live</span>' : '';
+      document.getElementById('meta-bar').innerHTML = `<strong>${data.meta.goal || ''}</strong>${live}<br>Status: ${data.meta.status} · Model: ${data.meta.model || ''} · ${data.meta.run_id}`;
+      const timeline = document.getElementById('timeline');
+      timeline.innerHTML = '';
+      document.getElementById('mermaid-box').hidden = true;
+      data.events.forEach((ev, i) => appendEvent(timeline, ev, i));
+      streamAfter = data.events.length;
+      await loadChildren(runId);
+      await refreshRunList();
+      if (data.meta.status === 'running') startStream(runId);
+    }
+    async function refreshRunList() {
+      renderRuns(await api('/api/runs'));
+    }
+
+    // --- Sessions tab ---
+    async function loadSessions() {
+      const sessions = await api('/api/sessions');
+      const el = document.getElementById('session-list');
+      el.innerHTML = '';
+      sessions.forEach(s => {
+        const div = document.createElement('div');
+        div.className = 'list-item' + (s.id === activeSessionId ? ' active' : '');
+        div.innerHTML = `<strong>${escapeHtml(s.title || 'Untitled')}</strong><small>${s.id}</small>`;
+        div.onclick = () => selectSession(s.id);
+        el.appendChild(div);
+      });
+    }
+    async function selectSession(id) {
+      activeSessionId = id;
+      const detail = await api('/api/sessions/' + id);
+      document.getElementById('session-meta').innerHTML = `<strong>${escapeHtml(detail.title || id)}</strong><br>Session: ${detail.session_id}`;
+      const box = document.getElementById('session-timeline');
+      box.innerHTML = '';
+      (detail.turns || []).forEach(turn => {
+        const div = document.createElement('div');
+        div.className = 'turn ' + (turn.role === 'user' ? 'turn-user' : 'turn-agent');
+        let html = `<strong>${turn.role}</strong><pre>${escapeHtml(String(turn.content || '').slice(0, 3000))}</pre>`;
+        if (turn.events && turn.events.length) {
+          html += turn.events.map(e => `<div class="event ${eventClass(e.type)}"><strong>${e.type}</strong><pre>${escapeHtml(String(e.content || '').slice(0, 800))}</pre></div>`).join('');
+        }
+        div.innerHTML = html;
+        box.appendChild(div);
+      });
+      await loadSessions();
+    }
+
+    // --- Schedules tab ---
+    async function loadSchedules() {
+      const jobs = await api('/api/schedules');
+      const el = document.getElementById('schedule-list');
+      el.innerHTML = '<div class="list-item" data-all="1"><strong>All jobs</strong></div>';
+      el.querySelector('[data-all]').onclick = () => { activeJobId = null; loadScheduleRuns(); };
+      jobs.forEach(job => {
+        const div = document.createElement('div');
+        div.className = 'list-item' + (job.id === activeJobId ? ' active' : '');
+        div.innerHTML = `<strong>${escapeHtml(job.name)}</strong><small>${job.cron} · ${job.last_status || '—'}</small>`;
+        div.onclick = () => { activeJobId = job.id; document.getElementById('schedule-meta').textContent = job.name + ' (' + job.id + ')'; loadScheduleRuns(); loadSchedules(); };
+        el.appendChild(div);
+      });
+      await loadScheduleRuns();
+    }
+    async function loadScheduleRuns() {
+      const q = activeJobId ? '?job_id=' + encodeURIComponent(activeJobId) : '';
+      const runs = await api('/api/schedules/runs' + q);
+      const box = document.getElementById('schedule-runs');
+      if (!runs.length) { box.innerHTML = '<p class="hint">No run history.</p>'; return; }
+      box.innerHTML = '<table><thead><tr><th>Time</th><th>Job</th><th>Status</th><th>Summary</th></tr></thead><tbody></tbody></table>';
+      const tbody = box.querySelector('tbody');
+      runs.forEach(r => {
+        const tr = document.createElement('tr');
+        const ts = new Date((r.ts || r.finished_at || 0) * 1000).toLocaleString();
+        tr.innerHTML = `<td>${ts}</td><td>${escapeHtml(r.job_id || '')}</td><td>${escapeHtml(r.status || '')}</td><td>${escapeHtml(String(r.summary || r.error || '').slice(0, 120))}</td>`;
+        tbody.appendChild(tr);
+      });
+    }
+
+    // --- Audit tab ---
+    document.getElementById('btn-audit-load').onclick = () => loadAudit();
+    async function loadAudit() {
+      const event = document.getElementById('audit-event').value;
+      const limit = document.getElementById('audit-limit').value || 100;
+      const q = '?limit=' + limit + (event ? '&event=' + encodeURIComponent(event) : '');
+      const events = await api('/api/audit' + q);
+      const box = document.getElementById('audit-list');
+      if (!events.length) { box.innerHTML = '<p class="hint">No audit events.</p>'; return; }
+      box.innerHTML = '';
+      events.forEach(ev => {
+        const div = document.createElement('div');
+        div.className = 'event';
+        div.innerHTML = `<strong>${escapeHtml(ev.event || ev.type || '?')}</strong> <small>${ev.ts ? new Date(ev.ts * 1000).toLocaleString() : ''}</small><pre>${escapeHtml(JSON.stringify(ev, null, 2).slice(0, 1500))}</pre>`;
+        box.appendChild(div);
+      });
+    }
+
+    window.addEventListener('beforeunload', closeStream);
+  </script>
+</body>
+</html>

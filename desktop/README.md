@@ -1,0 +1,65 @@
+# Orion Agent Desktop
+
+WorkBuddy-style desktop UI for Orion Agent (Electron + React + Python FastAPI).
+
+## Prerequisites
+
+- Python 3.11+ with project venv: `pip install -e ".[desktop]"`
+- Node.js 18+
+
+## Development
+
+From repository root:
+
+```bash
+pip install -e ".[desktop]"
+cd desktop
+npm install
+cd frontend && npm install && cd ..
+npm run dev
+```
+
+Or on Windows, double-click **`start.bat`** in the `desktop/` folder (auto-installs deps if missing).
+
+This starts:
+
+1. Python API on `http://127.0.0.1:8770` (`agent desktop serve`)
+2. Vite dev server on `http://localhost:5173`
+3. Electron window
+
+API only (debug):
+
+```bash
+agent desktop serve
+agent desktop url
+```
+
+## Production build
+
+```bash
+cd desktop
+npm run build
+npm run dist
+```
+
+Requires Python agent installed on the machine; Electron spawns `.venv/Scripts/python -m agent.desktop.serve` on launch.
+
+## Sidebar features
+
+| Nav | Route | API |
+|-----|-------|-----|
+| 对话 | `/` | `POST /api/chat/stream` |
+| 技能 | `/skills` | `/api/skills` |
+| 记忆 | `/memory` | `/api/memory` |
+| 知识库 | `/kb` | `/api/kb` |
+| 调度 | `/schedule` | `/api/schedules` |
+| 插件 | `/plugins` | `/api/plugins` |
+| 设置 | `/settings` | `/api/settings` |
+
+## Environment
+
+```env
+DESKTOP_ENABLED=true
+DESKTOP_API_HOST=127.0.0.1
+DESKTOP_API_PORT=8770
+```

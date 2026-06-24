@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+from typing import Any
+
+from agent.approval import coder_cli_spawn_warning
+from agent.config import get_settings
+from agent.memory import TaskMemory
+from agent.multi.roles import normalize_role
+from agent.multi.runner import SubagentSpec, format_spawn_output, run_subagent, run_subagents_parallel
+from agent.tools.base import Tool, ToolResult
+
+_ROLE_ENUM = (
+    "explorer | coder | reviewer | planner | general | "
+    "retriever | validator | creative | ops"
+)
+
+
+def _needs_coder_cli_approval(role: str) -> bool:
+    settings = get_settings()
+    if not settings.coder_cli_enabled or normalize_role(role) != "coder":
+        return False
+    from agent.coder_cli.runner import is_coder_cli_available
+
+    available, _ = is_coder_cli_available()
+    return available
+
+
+class SpawnSubagentTool(Tool):
+    name = "spawn_subagent"
+    description = (
+        "Delegate a subtask to a specialized subagent with isolated context. "
+        f"Roles: {_ROLE_ENUM}."
+    )
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Subtask description for the subagent"},
+                "role": {
+                    "type": "string",
+                    "description": _ROLE_ENUM,
+                    "default": "general",
+                },
+                "context": {
+                    "type": "string",
+                    "description": "Brief background for the subagent (paths, key facts)",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model override for the subagent",
+                },
+            },
+            "required": ["task"],
+        }
+
+    def run(
+        self,
+        task: str,
+        role: str = "general",
+        context: str | None = None,
+        model: str | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        if memory is None:
+            return ToolResult(success=False, output="spawn_subagent requires session memory.")
+
+        settings = get_settings()
+        if not settings.multi_agent_enabled:
+            return ToolResult(success=False, output="Multi-agent spawning is disabled.")
+
+        if _needs_coder_cli_approval(role):
+            if settings.require_tool_approval and memory.approval_callback is not None:
+                spawn_args = {
+                    "task": task,
+                    "role": "coder",
+                    "context": context or "",
+                    "model": model or "",
+                }
+                decision = memory.approval_callback("spawn_subagent", spawn_args)
+                if decision is None:
+                    return ToolResult(
+                        success=False,
+                        output=coder_cli_spawn_warning(task),
+                        pending=True,
+                    )
+                if not decision:
+                    return ToolResult(success=False, output="User denied coder subagent spawn.")
+
+        result = run_subagent(
+            task=task,
+            role=role,
+            context=context,
+            model=model,
+            parent_memory=memory,
+            approval_callback=memory.approval_callback,
+            ask_user_callback=memory.ask_user_callback,
+        )
+        if not result.success:
+            return ToolResult(success=False, output=result.error or result.summary or "Subagent failed.")
+        output = format_spawn_output([result], memory)
+        return ToolResult(success=True, output=output)
+
+
+class SpawnSubagentsTool(Tool):
+    name = "spawn_subagents"
+    description = (
+        "Run multiple independent subtasks in parallel (or serial when approval is required). "
+        "Each item needs task and optional role/context/model."
+    )
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "role": {"type": "string"},
+                            "context": {"type": "string"},
+                            "model": {"type": "string"},
+                        },
+                        "required": ["task"],
+                    },
+                    "description": "List of subtasks to delegate",
+                },
+            },
+            "required": ["tasks"],
+        }
+
+    def run(self, tasks: list[dict[str, Any]], memory: TaskMemory | None = None, **_: Any) -> ToolResult:
+        if memory is None:
+            return ToolResult(success=False, output="spawn_subagents requires session memory.")
+
+        settings = get_settings()
+        if not settings.multi_agent_enabled:
+            return ToolResult(success=False, output="Multi-agent spawning is disabled.")
+
+        if not tasks:
+            return ToolResult(success=False, output="tasks array is empty.")
+
+        specs = [
+            SubagentSpec(
+                task=str(item.get("task", "")).strip(),
+                role=str(item.get("role", "general")),
+                context=item.get("context"),
+                model=item.get("model"),
+            )
+            for item in tasks
+            if str(item.get("task", "")).strip()
+        ]
+        if not specs:
+            return ToolResult(success=False, output="No valid tasks in tasks array.")
+
+        if settings.require_tool_approval and memory.approval_callback is not None:
+            for spec in specs:
+                if not _needs_coder_cli_approval(spec.role):
+                    continue
+                decision = memory.approval_callback(
+                    "spawn_subagent",
+                    {
+                        "task": spec.task,
+                        "role": "coder",
+                        "context": spec.context or "",
+                        "model": spec.model or "",
+                    },
+                )
+                if decision is None:
+                    return ToolResult(
+                        success=False,
+                        output=coder_cli_spawn_warning(spec.task),
+                        pending=True,
+                    )
+                if not decision:
+                    return ToolResult(success=False, output="User denied coder subagent spawn.")
+
+        results = run_subagents_parallel(
+            specs,
+            parent_memory=memory,
+            approval_callback=memory.approval_callback,
+            ask_user_callback=memory.ask_user_callback,
+        )
+
+        all_ok = all(r.success for r in results)
+        return ToolResult(success=all_ok, output=format_spawn_output(results, memory))

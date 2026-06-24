@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Iterator
+
+from agent.interaction import apply_answer, apply_approval
+from agent.loop import AgentLoop, event_to_sse
+from agent.memory import AgentEvent, TaskMemory
+from agent.registry_factory import build_agent_registry
+from agent.session_store import create_session, load_session, save_session
+
+
+@dataclass
+class SessionRuntime:
+    memory: TaskMemory
+    agent: AgentLoop
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    running: bool = False
+
+
+_runtimes: dict[str, SessionRuntime] = {}
+_global_lock = threading.Lock()
+
+
+def get_runtime(session_id: str) -> SessionRuntime | None:
+    with _global_lock:
+        return _runtimes.get(session_id)
+
+
+def get_or_create_runtime(
+    *,
+    session_id: str | None,
+    model: str | None = None,
+    prompt_profile: str | None = None,
+) -> SessionRuntime:
+    with _global_lock:
+        if session_id and session_id in _runtimes:
+            runtime = _runtimes[session_id]
+        elif session_id:
+            memory = load_session(session_id)
+            if memory is None:
+                raise ValueError(f"Session not found: {session_id}")
+            runtime = SessionRuntime(
+                memory=memory,
+                agent=AgentLoop(model=model, registry=build_agent_registry(memory)),
+            )
+            _runtimes[session_id] = runtime
+        else:
+            sid = create_session("New task")
+            memory = TaskMemory(session_id=sid)
+            runtime = SessionRuntime(
+                memory=memory,
+                agent=AgentLoop(model=model, registry=build_agent_registry(memory)),
+            )
+            _runtimes[sid] = runtime
+
+    if model:
+        runtime.agent.llm.model = model
+        runtime.memory.active_model = model
+    if prompt_profile is not None:
+        runtime.memory.prompt_profile = None if prompt_profile in {"", "default"} else prompt_profile
+    return runtime
+
+
+def remove_runtime(session_id: str) -> None:
+    with _global_lock:
+        _runtimes.pop(session_id, None)
+
+
+async def stream_agent_events(
+    *,
+    goal: str,
+    runtime: SessionRuntime,
+    resume: bool = False,
+) -> Any:
+    queue: asyncio.Queue[AgentEvent | None | dict[str, Any]] = asyncio.Queue()
+    loop = asyncio.get_event_loop()
+
+    def worker() -> None:
+        try:
+            with runtime.lock:
+                runtime.running = True
+                for event in runtime.agent.run_stream(goal, memory=runtime.memory, resume=resume):
+                    asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
+                    if runtime.memory.pending is not None:
+                        paused = {
+                            "type": "paused",
+                            "kind": runtime.memory.pending.kind,
+                            "tool": runtime.memory.pending.tool_call.get("name"),
+                            "arguments": runtime.memory.pending.tool_call.get("arguments", {}),
+                            "question": runtime.memory.pending.tool_call.get("arguments", {}).get("question"),
+                        }
+                        asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
+                        break
+            save_session(runtime.memory, force=True)
+        except Exception as exc:
+            err = AgentEvent(type="error", content=str(exc), metadata={})
+            asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
+        finally:
+            runtime.running = False
+            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    while True:
+        item = await queue.get()
+        if item is None:
+            yield "event: done\ndata: {}\n\n"
+            break
+        if isinstance(item, dict):
+            payload = json.dumps(item, ensure_ascii=False)
+            yield f"event: paused\ndata: {payload}\n\n"
+            break
+        yield event_to_sse(item)
+
+
+def resume_session(*, session_id: str, approved: bool | None, answer: str | None) -> SessionRuntime:
+    runtime = get_runtime(session_id)
+    if runtime is None:
+        memory = load_session(session_id)
+        if memory is None:
+            raise ValueError(f"Session not found: {session_id}")
+        runtime = SessionRuntime(
+            memory=memory,
+            agent=AgentLoop(registry=build_agent_registry(memory)),
+        )
+        with _global_lock:
+            _runtimes[session_id] = runtime
+
+    pending = runtime.memory.pending
+    if pending is None:
+        raise ValueError("No pending interaction on this session.")
+
+    if pending.kind == "approval":
+        if approved is None:
+            raise ValueError("approved is required for approval resume.")
+        apply_approval(runtime.memory, approved)
+    elif pending.kind == "ask_user":
+        if not answer:
+            raise ValueError("answer is required for ask_user resume.")
+        apply_answer(runtime.memory, answer)
+    return runtime

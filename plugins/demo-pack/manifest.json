@@ -1,0 +1,9 @@
+{
+  "name": "demo-pack",
+  "version": "1.0.0",
+  "description": "Demo plugin with a skill, prompt profile, and template fragment.",
+  "provides": ["skills", "prompts", "templates"],
+  "skills_dir": "skills",
+  "prompts_dir": "prompts",
+  "templates_dir": "templates"
+}

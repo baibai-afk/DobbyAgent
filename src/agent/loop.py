@@ -1,0 +1,1312 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from typing import Any
+
+from agent.approval import ASK_USER_TOOL, is_ask_user, requires_approval
+from agent.config import get_settings
+from agent.context import compress_messages_for_memory
+from agent.goal.integration import (
+    GoalContinuation,
+    evaluate_continuation,
+    inject_continuation_prompt,
+    make_goal_event,
+    record_tool_blocker,
+    record_usage_tokens,
+    update_goal_tokens,
+)
+from agent.goal.models import GoalState
+from agent.interaction import clear_pending
+from agent.llm import LLMClient
+from agent.memory import AgentEvent, PendingInteraction, TaskMemory
+from agent.planner import run_dag_planning, run_planning, should_plan
+from agent.prompts import FINAL_ANSWER_PREFIX, build_system_prompt
+from agent.tool_batch import collect_parallel_batch
+from agent.tool_runner import ApprovalCallback, ExecutedToolCall, execute_tool_calls
+from agent.registry_factory import build_agent_registry
+from agent.routing.model_router import pick_model
+from agent.skills.creator import maybe_auto_create_skill
+from agent.tools.base import ToolRegistry, ToolResult
+from agent.tools.schema_selector import select_tool_names
+from agent.tools.skills import maybe_auto_load_skill
+from agent.trace.store import start_run_trace, write_run_event
+
+FINISH_TOOL = "finish_task"
+
+
+def _guard_input(mem: TaskMemory, goal: str) -> AgentEvent | None:
+    settings = get_settings()
+    if not settings.guardrails_enabled or not settings.guardrails_block_input:
+        return None
+    from agent.security.audit import log_guardrail_block
+    from agent.security.guardrails import check_input
+
+    result = check_input(goal)
+    if result.allowed:
+        return None
+    log_guardrail_block(layer=result.layer, reason=result.reason, session_id=mem.session_id)
+    return AgentEvent(
+        type="error",
+        content=f"Input blocked by guardrails: {result.reason}",
+        metadata={},
+    )
+
+
+def _final_content(mem: TaskMemory, text: str) -> str:
+    settings = get_settings()
+    if settings.guardrails_enabled and settings.guardrails_block_output:
+        from agent.security.audit import log_guardrail_block
+        from agent.security.guardrails import check_output
+
+        result = check_output(text)
+        if not result.allowed:
+            log_guardrail_block(layer=result.layer, reason=result.reason, session_id=mem.session_id)
+            return f"Output blocked by guardrails: {result.reason}"
+
+    from agent.output.engine import format_final_answer, resolve_output_format
+
+    fmt = resolve_output_format(mem.output_format or settings.output_format, text)
+    if fmt != "markdown":
+        title = _latest_user_goal(mem) or "Result"
+        return format_final_answer(text, fmt=fmt, title=title)
+    return text
+
+
+class AgentLoop:
+    def __init__(
+        self,
+        model: str | None = None,
+        registry: ToolRegistry | None = None,
+        max_steps: int | None = None,
+        approval_callback: ApprovalCallback | None = None,
+        ask_user_callback: Callable[[str], str | None] | None = None,
+        *,
+        subagent_mode: bool = False,
+    ) -> None:
+        settings = get_settings()
+        self.llm = LLMClient(model=model)
+        self.registry = registry or build_agent_registry()
+        self.max_steps = settings.max_steps if max_steps is None else max_steps
+        self.approval_callback = approval_callback
+        self.ask_user_callback = ask_user_callback
+        self.subagent_mode = subagent_mode
+
+    def run(self, goal: str, memory: TaskMemory | None = None, *, resume: bool = False) -> TaskMemory:
+        mem = memory or TaskMemory()
+        for _ in self.run_stream(goal, mem, resume=resume):
+            pass
+        return mem
+
+    def run_stream(
+        self,
+        goal: str,
+        memory: TaskMemory | None = None,
+        *,
+        resume: bool = False,
+    ) -> Iterator[AgentEvent]:
+        mem = memory or TaskMemory()
+        from agent.memory_system.idle_worker import maybe_run_idle_inference, touch_activity
+
+        touch_activity()
+        run_id = self._begin_trace(mem, goal)
+        try:
+            yield from self._stream_with_trace(mem, goal, resume=resume, run_id=run_id)
+        finally:
+            self._end_trace(run_id, mem)
+            if not self.subagent_mode:
+                maybe_run_idle_inference()
+
+    def run_subagent_stream(
+        self,
+        goal: str,
+        memory: TaskMemory,
+        *,
+        resume: bool = False,
+    ) -> Iterator[AgentEvent]:
+        run_id = memory.trace_run_id if get_settings().trace_enabled else None
+        try:
+            yield from self._stream_with_trace(memory, goal, resume=resume, run_id=run_id)
+        finally:
+            self._end_trace(run_id, memory)
+
+    def _begin_trace(self, mem: TaskMemory, goal: str) -> str | None:
+        settings = get_settings()
+        if not settings.trace_enabled or self.subagent_mode:
+            return None
+        run_id = start_run_trace(
+            session_id=mem.session_id,
+            goal=goal,
+            model=self.llm.model,
+            kind="main",
+        )
+        mem.trace_run_id = run_id
+        return run_id
+
+    def _stream_with_trace(
+        self,
+        mem: TaskMemory,
+        goal: str,
+        *,
+        resume: bool,
+        run_id: str | None,
+    ) -> Iterator[AgentEvent]:
+        for event in self._run_stream_body(goal, mem, resume=resume):
+            if run_id is not None:
+                write_run_event(run_id, event)
+            yield event
+        if not self.subagent_mode:
+            for event in self._maybe_emit_skill_created(mem):
+                if run_id is not None:
+                    write_run_event(run_id, event)
+                yield event
+
+    def _end_trace(self, run_id: str | None, mem: TaskMemory) -> None:
+        if run_id is None:
+            return
+        from agent.trace.store import finalize_run, infer_status
+
+        finalize_run(run_id, mem, status=infer_status(mem))
+
+    def _maybe_emit_skill_created(self, mem: TaskMemory) -> Iterator[AgentEvent]:
+        if mem.pending is not None:
+            return
+        if mem.events and mem.events[-1].type == "interrupted":
+            return
+        event = maybe_auto_create_skill(mem, self.llm)
+        if event is None:
+            return
+        mem.record_event(event)
+        yield event
+
+    def _run_stream_body(
+        self,
+        goal: str,
+        mem: TaskMemory,
+        *,
+        resume: bool,
+    ) -> Iterator[AgentEvent]:
+        mem.approval_callback = self.approval_callback
+        mem.ask_user_callback = self.ask_user_callback
+        mem.active_model = self.llm.model
+
+        if resume and mem.pending:
+            yield from self._resume_pending(mem)
+            if mem.pending:
+                return
+
+        if not resume:
+            if self.subagent_mode:
+                if self.registry is None:
+                    self.registry = build_agent_registry(mem)
+            else:
+                blocked = _guard_input(mem, goal)
+                if blocked is not None:
+                    mem.record_event(blocked)
+                    yield blocked
+                    return
+                from agent.security.audit import log_session_start
+
+                log_session_start(
+                    session_id=mem.session_id,
+                    goal=goal,
+                    run_id=mem.trace_run_id,
+                )
+                is_new_session = not mem.messages
+                self.registry = build_agent_registry(mem)
+                _prepare_memory(mem, goal, self.registry)
+                for err in mem.mcp_errors:
+                    mcp_event = AgentEvent(
+                        type="status",
+                        content=f"MCP unavailable: {err}",
+                        metadata={"mcp_error": True},
+                    )
+                    mem.record_event(mcp_event)
+                    yield mcp_event
+                maybe_auto_load_skill(goal, mem)
+                _refresh_system_prompt(mem, self.registry, goal=goal)
+
+                settings = get_settings()
+                if settings.rag_enabled and settings.rag_auto_index:
+                    from agent.rag.index import ensure_rag_index
+
+                    rag_stats = ensure_rag_index()
+                    if rag_stats is not None:
+                        added = int(rag_stats.get("added", 0))
+                        updated = int(rag_stats.get("updated", 0))
+                        if added or updated:
+                            rag_event = AgentEvent(
+                                type="status",
+                                content=f"RAG index updated ({added} added, {updated} updated)",
+                                metadata={"rag_index": rag_stats},
+                            )
+                            mem.record_event(rag_event)
+                            yield rag_event
+                    if _is_cancelled(mem):
+                        yield from self._emit_interrupted(mem, 0)
+                        return
+
+                if is_new_session and should_plan(goal):
+                    plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={})
+                    mem.record_event(plan_status)
+                    yield plan_status
+                    settings = get_settings()
+                    if settings.dag_planning_enabled:
+                        dag_result = run_dag_planning(goal, self.llm)
+                        if dag_result is not None:
+                            mem.add_dag_plan(
+                                reasoning=dag_result.reasoning,
+                                nodes=dag_result.nodes,
+                            )
+                            plan_content = "\n".join(
+                                f"{node.id}: {node.task}" for node in dag_result.nodes
+                            )
+                            event = AgentEvent(
+                                type="plan",
+                                content=plan_content,
+                                metadata={
+                                    "subtasks": mem.subtasks,
+                                    "plan_nodes": [n.to_dict() for n in dag_result.nodes],
+                                    "reasoning": dag_result.reasoning,
+                                },
+                            )
+                            mem.record_event(event)
+                            yield event
+                            if mem.messages and mem.messages[0].get("role") == "system":
+                                _refresh_system_prompt(mem, self.registry, goal=goal)
+                    else:
+                        subtasks = run_planning(goal, self.llm)
+                        if subtasks:
+                            mem.add_plan(subtasks)
+                            plan_content = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(subtasks))
+                            event = AgentEvent(
+                                type="plan",
+                                content=plan_content,
+                                metadata={"subtasks": subtasks},
+                            )
+                            mem.record_event(event)
+                            yield event
+                            if mem.messages and mem.messages[0].get("role") == "system":
+                                _refresh_system_prompt(mem, self.registry, subtasks, goal=goal)
+                    if _is_cancelled(mem):
+                        yield from self._emit_interrupted(mem, 0)
+                        return
+
+        start_step = mem.resume_step
+        while True:
+            last_step_error = False
+            for step in _iter_steps(start_step, self.max_steps):
+                if _is_cancelled(mem):
+                    yield from self._emit_interrupted(mem, step)
+                    return
+                mem.resume_step = step
+                settings = get_settings()
+                if not settings.paor_enabled:
+                    if step > start_step and last_step_error:
+                        failures = _step_failures(mem, step - 1)
+                        mem.reflection_snippet = _build_step_reflection(
+                            self.llm, step=step - 1, failures=failures
+                        )
+                        if mem.reflection_snippet and mem.messages and mem.messages[0].get("role") == "system":
+                            _refresh_system_prompt(mem, self.registry, goal=goal)
+                    elif not last_step_error:
+                        mem.reflection_snippet = ""
+
+                if settings.routing_enabled and not self.subagent_mode:
+                    prev_tools = [{"name": n} for n in mem.last_step_tool_names]
+                    self.llm.model = pick_model(
+                        step=step,
+                        tool_calls=prev_tools or None,
+                        last_error=last_step_error,
+                        session_goal=mem.session_goal,
+                        current_model=self.llm.model,
+                    )
+                status_meta = _step_status_metadata(mem, step, self.max_steps)
+                status_content = _step_status_content(
+                    mem, step, self.max_steps, phase="act"
+                )
+                status_event = AgentEvent(
+                    type="status",
+                    content=status_content,
+                    metadata=status_meta,
+                )
+                mem.record_event(status_event)
+                yield status_event
+                llm_messages = compress_messages_for_memory(mem.messages, step=step, memory=mem)
+                tool_schemas = _tool_schemas_for_step(
+                    mem,
+                    goal=goal,
+                    step=step,
+                    registry=self.registry,
+                    subagent_mode=self.subagent_mode,
+                )
+                try:
+                    settings = get_settings()
+                    if _is_cancelled(mem):
+                        yield from self._emit_interrupted(mem, step)
+                        return
+                    if settings.llm_stream_enabled:
+                        response: dict[str, Any] | None = None
+                        for chunk in self.llm.stream_complete(
+                            llm_messages,
+                            tools=tool_schemas,
+                            memory=mem,
+                        ):
+                            if _is_cancelled(mem):
+                                yield from self._emit_interrupted(mem, step)
+                                return
+                            if chunk.text:
+                                yield AgentEvent(
+                                    type="thought_delta",
+                                    content=chunk.text,
+                                    metadata={"step": step},
+                                )
+                            if chunk.done and chunk.final is not None:
+                                response = chunk.final
+                        if response is None:
+                            raise RuntimeError("Model stream ended without a final response.")
+                    else:
+                        response = self.llm.complete(
+                            messages=llm_messages,
+                            tools=tool_schemas,
+                            memory=mem,
+                        )
+                except RuntimeError as exc:
+                    event = AgentEvent(type="error", content=str(exc), metadata={"step": step})
+                    mem.record_event(event)
+                    yield event
+                    return
+
+                usage = response.get("usage", {})
+                cost = float(response.get("cost", 0.0) or 0.0)
+                if usage:
+                    usage_event = AgentEvent(
+                        type="usage",
+                        content="",
+                        metadata={
+                            "step": step,
+                            "prompt_tokens": usage.get("prompt_tokens", 0),
+                            "completion_tokens": usage.get("completion_tokens", 0),
+                            "total_tokens": usage.get("total_tokens", 0),
+                            "cost": cost,
+                            "model": self.llm.model,
+                        },
+                    )
+                    mem.record_event(usage_event)
+                    yield usage_event
+                completion_tokens = int(usage.get("completion_tokens", 0))
+                if not self.subagent_mode:
+                    record_usage_tokens(mem, completion_tokens)
+                    update_goal_tokens(mem)
+
+                content = response["content"].strip()
+                tool_calls = response["tool_calls"]
+                mem.last_step_tool_names = [str(c.get("name", "")) for c in tool_calls if c.get("name")]
+
+                if _is_cancelled(mem):
+                    yield from self._emit_interrupted(mem, step)
+                    return
+
+                if content:
+                    event = AgentEvent(type="thought", content=content, metadata={"step": step})
+                    mem.record_event(event)
+                    yield event
+
+                if _is_final_answer(content) and not tool_calls:
+                    if _should_stop_with_goal(mem, complete=True):
+                        final = _final_content(mem, _extract_final_answer(content))
+                        event = AgentEvent(
+                            type="final",
+                            content=final,
+                            metadata={"step": step, "via": "fallback_text"},
+                        )
+                        mem.record_event(event)
+                        yield event
+                        mem.add_assistant_message(content=content)
+                        return
+                    mem.add_assistant_message(content=content)
+                    if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
+                        mem.resume_step = step + 1
+                        continue
+                    return
+
+                if tool_calls:
+                    finish_call = next(
+                        (call for call in tool_calls if call["name"] == FINISH_TOOL),
+                        None,
+                    )
+                    if finish_call and len(tool_calls) == 1:
+                        paused = yield from self._handle_tool_batch(
+                            mem, step, content, tool_calls, single_finish=True
+                        )
+                        if paused:
+                            return
+                        if _was_interrupted(mem):
+                            return
+                        if mem.events and mem.events[-1].type == "final":
+                            return
+                        yield from self._yield_checkpoint(mem, step)
+                        last_step_error = yield from _after_act_step(
+                            mem, step, goal, self.registry, self.llm
+                        )
+                        continue
+
+                    paused = yield from self._handle_tool_batch(mem, step, content, tool_calls)
+                    if paused:
+                        return
+                    if _was_interrupted(mem):
+                        return
+                    if mem.events and mem.events[-1].type == "final":
+                        return
+                    yield from self._yield_checkpoint(mem, step)
+                    last_step_error = yield from _after_act_step(
+                        mem, step, goal, self.registry, self.llm
+                    )
+                    continue
+
+                if content:
+                    if _is_final_answer(content):
+                        if _should_stop_with_goal(mem, complete=True):
+                            final = _final_content(mem, _extract_final_answer(content))
+                            event = AgentEvent(
+                                type="final",
+                                content=final,
+                                metadata={"step": step, "via": "fallback_text"},
+                            )
+                            mem.record_event(event)
+                            yield event
+                            mem.add_assistant_message(content=content)
+                            return
+                    mem.add_assistant_message(content=content)
+                    if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
+                        mem.resume_step = step + 1
+                        yield from self._yield_checkpoint(mem, step)
+                        last_step_error = yield from _after_act_step(
+                            mem, step, goal, self.registry, self.llm
+                        )
+                        continue
+                    return
+
+                if _should_stop_with_goal(mem, complete=False):
+                    event = AgentEvent(
+                        type="final",
+                        content=_final_content(mem, content),
+                        metadata={"step": step, "implicit": True},
+                    )
+                    mem.record_event(event)
+                    yield event
+                    mem.add_assistant_message(content=content)
+                    return
+
+                mem.add_assistant_message(content=content)
+                if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
+                    mem.resume_step = step + 1
+                    yield from self._yield_checkpoint(mem, step)
+                    last_step_error = yield from _after_act_step(
+                        mem, step, goal, self.registry, self.llm
+                    )
+                    continue
+                return
+
+                event = AgentEvent(
+                    type="error",
+                    content="Model returned an empty response.",
+                    metadata={"step": step},
+                )
+                mem.record_event(event)
+                yield event
+                return
+
+            if self.max_steps > 0:
+                event = AgentEvent(
+                    type="step_limit",
+                    content=f"Reached maximum steps ({self.max_steps}) without a final answer.",
+                    metadata={"step": self.max_steps},
+                )
+                mem.record_event(event)
+                yield event
+                if not self.subagent_mode and (
+                    yield from _goal_auto_resume(
+                        mem,
+                        self.registry,
+                        finish_called=False,
+                        step_limit_reached=True,
+                    )
+                ):
+                    start_step = 1
+                    mem.resume_step = 1
+                    continue
+            break
+
+    def _yield_checkpoint(self, mem: TaskMemory, step: int) -> Iterator[AgentEvent]:
+        settings = get_settings()
+        interval = settings.session_checkpoint_steps
+        if interval <= 0 or step % interval != 0:
+            return
+        yield AgentEvent(type="checkpoint", content="", metadata={"step": step})
+
+    def _handle_tool_batch(
+        self,
+        mem: TaskMemory,
+        step: int,
+        content: str | None,
+        tool_calls: list[dict[str, Any]],
+        *,
+        single_finish: bool = False,
+    ) -> Iterator[AgentEvent]:
+        mem.add_assistant_message(content=content or None, tool_calls=tool_calls)
+        return (yield from self._execute_tool_calls_loop(
+            mem,
+            step,
+            content,
+            tool_calls,
+            single_finish=single_finish,
+        ))
+
+    def _execute_tool_calls_loop(
+        self,
+        mem: TaskMemory,
+        step: int,
+        content: str | None,
+        tool_calls: list[dict[str, Any]],
+        *,
+        single_finish: bool = False,
+    ) -> Iterator[AgentEvent]:
+        index = 0
+        while index < len(tool_calls):
+            if _is_cancelled(mem):
+                yield from self._emit_interrupted(mem, step)
+                return False
+
+            call = tool_calls[index]
+            remaining = tool_calls[index + 1 :]
+
+            if is_ask_user(call["name"]):
+                question = str(call["arguments"].get("question", ""))
+                if self.ask_user_callback:
+                    answer = self.ask_user_callback(question)
+                    if answer is None:
+                        mem.pending = PendingInteraction(
+                            kind="ask_user",
+                            tool_call=call,
+                            step=step,
+                            assistant_content=content,
+                            remaining_calls=remaining,
+                        )
+                        event = AgentEvent(
+                            type="user_question",
+                            content=question,
+                            metadata={"step": step, "arguments": call["arguments"]},
+                        )
+                        mem.record_event(event)
+                        yield event
+                        yield from self._yield_pause(mem)
+                        return True
+                    result = ToolResult(success=True, output=answer)
+                    executed = ExecutedToolCall(call=call, result=result)
+                else:
+                    mem.pending = PendingInteraction(
+                        kind="ask_user",
+                        tool_call=call,
+                        step=step,
+                        assistant_content=content,
+                        remaining_calls=remaining,
+                    )
+                    event = AgentEvent(
+                        type="user_question",
+                        content=question,
+                        metadata={"step": step, "arguments": call["arguments"]},
+                    )
+                    mem.record_event(event)
+                    yield event
+                    yield from self._yield_pause(mem)
+                    return True
+            elif requires_approval(
+                call["name"],
+                require_approval=get_settings().require_tool_approval,
+                arguments=call["arguments"],
+            ):
+                if self.approval_callback is not None:
+                    decision = self.approval_callback(call["name"], call["arguments"])
+                    if decision is None:
+                        mem.pending = PendingInteraction(
+                            kind="approval",
+                            tool_call=call,
+                            step=step,
+                            assistant_content=content,
+                            remaining_calls=remaining,
+                        )
+                        yield from self._emit_approval_required(mem, step, call)
+                        return True
+                    if not decision:
+                        executed = ExecutedToolCall(
+                            call=call,
+                            result=ToolResult(success=False, output="User denied the operation."),
+                        )
+                    else:
+                        yield from self._emit_tool_running_status(mem, step, call["name"])
+                        executed = execute_tool_calls(
+                            [call], self.registry, mem, approval_callback=lambda *_: True
+                        )[0]
+                else:
+                    mem.pending = PendingInteraction(
+                        kind="approval",
+                        tool_call=call,
+                        step=step,
+                        assistant_content=content,
+                        remaining_calls=remaining,
+                    )
+                    yield from self._emit_approval_required(mem, step, call)
+                    return True
+            else:
+                batch, next_index = collect_parallel_batch(tool_calls, index)
+                remaining_after_batch = tool_calls[next_index:]
+                if len(batch) == 1:
+                    tool_label = batch[0]["name"]
+                else:
+                    tool_label = f"{len(batch)} tools"
+                yield from self._emit_tool_running_status(mem, step, tool_label)
+                executed_list = execute_tool_calls(
+                    batch,
+                    self.registry,
+                    mem,
+                    approval_callback=self.approval_callback,
+                )
+                for executed in executed_list:
+                    if executed.deferred:
+                        call = executed.call
+                        mem.pending = PendingInteraction(
+                            kind="approval",
+                            tool_call=call,
+                            step=step,
+                            assistant_content=content,
+                            remaining_calls=remaining_after_batch,
+                        )
+                        yield from self._emit_approval_required(mem, step, call)
+                        return True
+
+                    stop = yield from self._handle_executed_tool(
+                        mem,
+                        step,
+                        executed,
+                        single_finish=single_finish,
+                    )
+                    if stop is False:
+                        return False
+
+                index = next_index
+                continue
+
+            stop = yield from self._handle_executed_tool(
+                mem,
+                step,
+                executed,
+                single_finish=single_finish,
+            )
+            if stop is False:
+                return False
+
+            if single_finish:
+                return False
+
+            index += 1
+
+        return False
+
+    def _handle_executed_tool(
+        self,
+        mem: TaskMemory,
+        step: int,
+        executed: ExecutedToolCall,
+        *,
+        single_finish: bool,
+    ) -> Iterator[AgentEvent]:
+        yield from self._emit_tool_events(mem, step, executed)
+
+        if executed.call["name"] == "load_skill" and executed.result.success:
+            goal_text = _latest_user_goal(mem)
+            _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+
+        if executed.call["name"] == "apply_prompt_profile" and executed.result.success:
+            profile_name = executed.result.metadata.get("prompt_profile")
+            if profile_name == "default":
+                mem.prompt_profile = None
+            elif profile_name:
+                mem.prompt_profile = str(profile_name)
+            _refresh_system_prompt(mem, self.registry, goal=_latest_user_goal(mem) or None)
+
+        if executed.call["name"] == "update_plan_node" and executed.result.success:
+            _refresh_system_prompt(mem, self.registry, goal=_latest_user_goal(mem) or None)
+
+        if executed.call["name"] == FINISH_TOOL and executed.result.success:
+            _advance_plan_on_finish(mem)
+            if _should_stop_with_goal(mem, complete=True):
+                final_event = AgentEvent(
+                    type="final",
+                    content=_final_content(mem, executed.result.output),
+                    metadata={"step": step, "via": "finish_task"},
+                )
+                mem.record_event(final_event)
+                yield final_event
+                return False
+            if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=True)):
+                mem.resume_step = step + 1
+                return False
+
+        if single_finish:
+            return False
+        return True
+
+    def _emit_interrupted(self, mem: TaskMemory, step: int) -> Iterator[AgentEvent]:
+        event = AgentEvent(
+            type="interrupted",
+            content="Cancelled",
+            metadata={"step": step},
+        )
+        mem.record_event(event)
+        yield event
+
+    def _resume_pending(self, mem: TaskMemory) -> Iterator[AgentEvent]:
+        pending = mem.pending
+        if pending is None:
+            return
+
+        step = pending.step
+        call = pending.tool_call
+        remaining = pending.remaining_calls
+
+        if pending.kind == "approval":
+            if pending.approved is None:
+                return
+            if not pending.approved:
+                executed = ExecutedToolCall(
+                    call=call,
+                    result=ToolResult(success=False, output="User denied the operation."),
+                )
+            else:
+                executed = execute_tool_calls(
+                    [call], self.registry, mem, approval_callback=lambda *_: True
+                )[0]
+            clear_pending(mem)
+            yield from self._emit_tool_events(mem, step, executed)
+            if executed.call["name"] == FINISH_TOOL and executed.result.success:
+                final_event = AgentEvent(
+                    type="final",
+                    content=_final_content(mem, executed.result.output),
+                    metadata={"step": step, "via": "finish_task"},
+                )
+                mem.record_event(final_event)
+                yield final_event
+                return
+            yield from self._continue_remaining(mem, step, remaining)
+            return
+
+        if pending.kind == "ask_user":
+            if not pending.answer:
+                return
+            executed = ExecutedToolCall(
+                call=call,
+                result=ToolResult(success=True, output=pending.answer),
+            )
+            clear_pending(mem)
+            yield from self._emit_tool_events(mem, step, executed)
+            yield from self._continue_remaining(mem, step, remaining)
+
+    def _continue_remaining(
+        self,
+        mem: TaskMemory,
+        step: int,
+        remaining: list[dict[str, Any]],
+    ) -> Iterator[AgentEvent]:
+        if not remaining:
+            mem.resume_step = step + 1
+            return
+        paused = yield from self._execute_tool_calls_loop(
+            mem,
+            step,
+            None,
+            remaining,
+            single_finish=False,
+        )
+        if _was_interrupted(mem):
+            return
+        if not paused:
+            mem.resume_step = step + 1
+
+    def _emit_tool_running_status(
+        self,
+        mem: TaskMemory,
+        step: int,
+        tool_name: str,
+    ) -> Iterator[AgentEvent]:
+        event = AgentEvent(
+            type="status",
+            content=_step_status_content(mem, step, self.max_steps, phase="tool", tool=tool_name),
+            metadata=_step_status_metadata(mem, step, self.max_steps, tool=tool_name),
+        )
+        mem.record_event(event)
+        yield event
+
+    def _emit_approval_required(
+        self, mem: TaskMemory, step: int, call: dict[str, Any]
+    ) -> Iterator[AgentEvent]:
+        from agent.approval import command_risk_warning
+
+        warning = None
+        if call["name"] == "run_command":
+            warning = command_risk_warning(str(call["arguments"].get("command", "")))
+
+        metadata: dict[str, Any] = {"step": step, "arguments": call["arguments"]}
+        if warning:
+            metadata["warning"] = warning
+
+        content = call["name"]
+        if warning:
+            content = f"{call['name']}\n{warning}"
+
+        event = AgentEvent(
+            type="approval_required",
+            content=content,
+            metadata=metadata,
+        )
+        mem.record_event(event)
+        yield event
+        yield from self._yield_pause(mem)
+
+    def _emit_tool_events(
+        self, mem: TaskMemory, step: int, executed: ExecutedToolCall
+    ) -> Iterator[AgentEvent]:
+        call = executed.call
+        call_event = AgentEvent(
+            type="tool_call",
+            content=call["name"],
+            metadata={
+                "step": step,
+                "arguments": call["arguments"],
+                "blocked": executed.blocked,
+            },
+        )
+        mem.record_event(call_event)
+        yield call_event
+
+        result_event = AgentEvent(
+            type="tool_result",
+            content=executed.result.output,
+            metadata={
+                "step": step,
+                "tool": call["name"],
+                "success": executed.result.success,
+                "blocked": executed.blocked,
+            },
+        )
+        mem.record_event(result_event)
+        yield result_event
+        mem.add_tool_result(call["id"], call["name"], executed.result.output)
+
+        if get_settings().memory_tiered_recall_enabled and mem.session_id:
+            from agent.memory_system.session_ops import record_session_op
+
+            record_session_op(
+                session_id=mem.session_id,
+                step=step,
+                tool_name=call["name"],
+                arguments=call.get("arguments"),
+                result_excerpt=executed.result.output,
+                success=executed.result.success,
+            )
+
+        if not executed.result.success and not executed.blocked:
+            blocker_event = record_tool_blocker(
+                mem,
+                f"{call['name']}:{executed.result.output[:120]}",
+            )
+            if blocker_event is not None:
+                mem.record_event(blocker_event)
+                yield blocker_event
+                settings = get_settings()
+                if settings.lessons_enabled:
+                    from agent.reasoning.lessons import record_lesson
+
+                    record_lesson(
+                        category="GoalBlocked",
+                        summary=f"Repeated tool failure: {call['name']}",
+                        context=executed.result.output[:200],
+                    )
+                settings = get_settings()
+                if settings.lessons_enabled:
+                    from agent.reasoning.lessons import record_lesson
+
+                    record_lesson(
+                        category="GoalBlocked",
+                        summary=f"Repeated tool failure: {call['name']}",
+                        context=executed.result.output[:200],
+                    )
+
+    def _yield_pause(self, mem: TaskMemory) -> Iterator[AgentEvent]:
+        pause_event = AgentEvent(
+            type="status",
+            content="Waiting for user confirmation...",
+            metadata={"paused": True},
+        )
+        mem.record_event(pause_event)
+        yield pause_event
+
+
+def _after_act_step(
+    mem: TaskMemory,
+    step: int,
+    goal: str,
+    registry: ToolRegistry,
+    llm: LLMClient,
+) -> Iterator[bool]:
+    err = _step_had_failure(mem, step)
+    settings = get_settings()
+    if settings.paor_enabled:
+        from agent.reasoning.paor import run_post_act_paor
+
+        yield from run_post_act_paor(mem, step, goal, registry, llm)
+        _refresh_system_prompt(mem, registry, goal=goal)
+    return err
+
+
+def _iter_steps(start_step: int, max_steps: int) -> Iterator[int]:
+    if max_steps <= 0:
+        step = start_step
+        while True:
+            yield step
+            step += 1
+    else:
+        yield from range(start_step, max_steps + 1)
+
+
+def _step_label(step: int, max_steps: int) -> str:
+    if max_steps <= 0:
+        return f"step {step}"
+    return f"step {step}/{max_steps}"
+
+
+def _step_status_metadata(
+    mem: TaskMemory,
+    step: int,
+    max_steps: int,
+    **extra: Any,
+) -> dict[str, Any]:
+    meta: dict[str, Any] = {"step": step, "max_steps": max_steps if max_steps > 0 else None, **extra}
+    if mem.plan_nodes:
+        from agent.reasoning.plan import active_nodes
+
+        active = active_nodes(mem.plan_nodes)
+        if active:
+            node = active[0]
+            meta["plan_node_id"] = node.id
+            meta["plan_node_task"] = node.task
+            meta["subtask"] = node.task
+            meta["subtask_index"] = mem.plan_nodes.index(node) + 1
+            meta["subtask_total"] = len(mem.plan_nodes)
+            return meta
+    if mem.subtasks:
+        idx = min(max(step - 1, 0), len(mem.subtasks) - 1)
+        meta["subtask_index"] = idx + 1
+        meta["subtask_total"] = len(mem.subtasks)
+        meta["subtask"] = mem.subtasks[idx]
+    return meta
+
+
+def _step_status_content(
+    mem: TaskMemory,
+    step: int,
+    max_steps: int,
+    *,
+    phase: str,
+    tool: str | None = None,
+) -> str:
+    prefix = ""
+    if mem.plan_nodes:
+        from agent.reasoning.plan import active_nodes
+
+        active = active_nodes(mem.plan_nodes)
+        if active:
+            node = active[0]
+            task = node.task
+            if len(task) > 36:
+                task = task[:33] + "..."
+            prefix = f"Plan {node.id}: {task} — "
+    elif mem.subtasks:
+        idx = min(max(step - 1, 0), len(mem.subtasks) - 1)
+        task = mem.subtasks[idx]
+        if len(task) > 36:
+            task = task[:33] + "..."
+        prefix = f"Subtask {idx + 1}/{len(mem.subtasks)}: {task} — "
+    label = _step_label(step, max_steps)
+    if phase == "tool" and tool:
+        return f"{prefix}Running {tool} ({label})..."
+    if phase in {"observe", "reflect", "replan"}:
+        return f"{prefix}{phase.capitalize()} ({label})..."
+    if phase == "act":
+        return f"{prefix}Act — calling model ({label})..."
+    return f"{prefix}Calling model ({label})..."
+
+
+def _recent_tool_names(mem: TaskMemory, limit: int = 6) -> list[str]:
+    names: list[str] = []
+    for event in reversed(mem.events):
+        if event.type != "tool_call":
+            continue
+        name = str(event.content or event.metadata.get("tool", ""))
+        if name:
+            names.append(name)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def _tool_schemas_for_step(
+    mem: TaskMemory,
+    *,
+    goal: str,
+    step: int,
+    registry: ToolRegistry,
+    subagent_mode: bool,
+) -> list[dict[str, Any]]:
+    settings = get_settings()
+    if subagent_mode or not settings.schema_trim_enabled:
+        return registry.openai_schemas()
+    names = select_tool_names(
+        registry=registry,
+        step=step,
+        goal=goal,
+        loaded_skills=list(mem.loaded_skills),
+        recent_tool_names=_recent_tool_names(mem),
+        subagent_depth=mem.subagent_depth,
+        has_session_goal=mem.session_goal is not None,
+    )
+    return registry.openai_schemas(names)
+
+
+def _is_cancelled(mem: TaskMemory) -> bool:
+    event = mem.cancel_event
+    return event is not None and event.is_set()
+
+
+def _was_interrupted(mem: TaskMemory) -> bool:
+    return bool(mem.events) and mem.events[-1].type == "interrupted"
+
+
+def _step_had_failure(mem: TaskMemory, step: int) -> bool:
+    return any(
+        event.type == "tool_result"
+        and event.metadata.get("step") == step
+        and not event.metadata.get("success", True)
+        for event in mem.events
+    )
+
+
+def _prepare_memory(mem: TaskMemory, goal: str, registry: ToolRegistry) -> None:
+    from agent.ingest.attach import format_attachments_summary
+
+    full_goal = goal
+    summary = format_attachments_summary(mem)
+    if summary:
+        full_goal = goal.rstrip() + "\n\n" + summary
+
+    if not mem.messages:
+        mem.messages.append({
+            "role": "system",
+            "content": build_system_prompt(
+                mem.subtasks or None,
+                registry=registry,
+                loaded_skills=mem.loaded_skills,
+                session_goal=mem.session_goal,
+                prompt_profile=mem.prompt_profile,
+                output_format=mem.output_format,
+            ),
+        })
+        mem.add_user_message(full_goal)
+    elif mem.messages[-1].get("role") != "user":
+        mem.add_user_message(full_goal)
+    else:
+        mem.messages[-1]["content"] = full_goal
+
+
+def _refresh_system_prompt(
+    mem: TaskMemory,
+    registry: ToolRegistry,
+    subtasks: list[str] | None = None,
+    *,
+    goal: str | None = None,
+) -> None:
+    settings = get_settings()
+    recall = mem.recall_context_cache
+    if goal and (
+        settings.memory_auto_recall
+        or settings.rag_auto_recall
+        or settings.lessons_auto_recall
+        or settings.memory_tiered_recall_enabled
+    ):
+        if goal != mem.last_recall_goal:
+            from agent.recall_context import build_recall_context
+
+            recall = build_recall_context(goal=goal, memory=mem)
+            mem.recall_context_cache = recall
+            mem.last_recall_goal = goal
+
+    if mem.messages and mem.messages[0].get("role") == "system":
+        mem.messages[0]["content"] = build_system_prompt(
+            subtasks or mem.subtasks or None,
+            registry=registry,
+            loaded_skills=mem.loaded_skills,
+            session_goal=mem.session_goal,
+            recall_context=recall or None,
+            plan_nodes=mem.plan_nodes or None,
+            plan_reasoning=mem.plan_reasoning,
+            reflection_snippet=mem.reflection_snippet or None,
+            observation_snippet=mem.last_observation or None,
+            prompt_profile=mem.prompt_profile,
+            output_format=mem.output_format,
+        )
+
+
+def _step_failures(mem: TaskMemory, step: int) -> list[str]:
+    from agent.reasoning.reflect import step_failures
+
+    return step_failures(mem, step)
+
+
+def _build_step_reflection(llm: LLMClient, *, step: int, failures: list[str]) -> str:
+    from agent.reasoning.reflect import build_reflection_llm_prompt, build_reflection_prompt
+
+    settings = get_settings()
+    prompt = build_reflection_prompt(step=step, failures=failures)
+    if not prompt:
+        return ""
+    if settings.reflection_llm_enabled:
+        try:
+            response = llm.complete([
+                {"role": "system", "content": "You are a concise debugging assistant."},
+                {"role": "user", "content": build_reflection_llm_prompt(failures=failures)},
+            ])
+            text = response.get("content", "").strip()
+            if text:
+                return f"Reflection (step {step}): {text}"
+        except RuntimeError:
+            pass
+    return prompt
+
+
+def _advance_plan_on_finish(mem: TaskMemory) -> None:
+    if not mem.plan_nodes:
+        return
+    from agent.reasoning.plan import active_nodes, mark_node_done
+
+    active = active_nodes(mem.plan_nodes)
+    if not active:
+        return
+    mark_node_done(mem.plan_nodes, active[0].id)
+
+
+def _latest_user_goal(mem: TaskMemory) -> str:
+    for message in reversed(mem.messages):
+        if message.get("role") == "user":
+            return str(message.get("content", ""))
+    return ""
+
+
+def _is_final_answer(content: str) -> bool:
+    return content.strip().startswith(FINAL_ANSWER_PREFIX)
+
+
+def _extract_final_answer(content: str) -> str:
+    text = content.strip()
+    if text.startswith(FINAL_ANSWER_PREFIX):
+        return text[len(FINAL_ANSWER_PREFIX) :].strip()
+    return text
+
+
+def _should_stop_with_goal(mem: TaskMemory, *, complete: bool) -> bool:
+    if mem.subagent_depth > 0:
+        return True
+    goal = mem.session_goal
+    if goal is None or goal.state != GoalState.Active:
+        return True
+    if complete and goal.complete_requested:
+        return True
+    return False
+
+
+def _goal_auto_resume(
+    mem: TaskMemory,
+    registry: ToolRegistry,
+    *,
+    finish_called: bool,
+    step_limit_reached: bool = False,
+) -> Iterator[AgentEvent]:
+    decision = evaluate_continuation(
+        mem,
+        had_tool_calls=finish_called,
+        finish_called=finish_called,
+        premature_stop=True,
+        step_limit_reached=step_limit_reached,
+    )
+    goal = mem.session_goal
+    if goal is None:
+        return False
+
+    if decision == GoalContinuation.UsageLimited:
+        from agent.goal.daily_usage import get_daily_usage
+
+        usage = get_daily_usage()
+        event = make_goal_event(
+            "goal_status",
+            (
+                f"Daily token limit reached ({usage['tokens_used']:,}/{usage['limit']:,}). "
+                "Wait until tomorrow or use /goal resume --override-daily."
+            ),
+            goal=goal,
+        )
+        mem.record_event(event)
+        yield event
+        return False
+
+    if decision == GoalContinuation.BudgetLimited:
+        event = make_goal_event(
+            "goal_status",
+            "Goal budget exhausted. Use /goal resume +500k to continue.",
+            goal=goal,
+        )
+        mem.record_event(event)
+        yield event
+        return False
+
+    if decision == GoalContinuation.Blocked:
+        event = make_goal_event(
+            "goal_status",
+            f"Goal blocked: {goal.blocker_fingerprint or 'unknown'}",
+            goal=goal,
+        )
+        mem.record_event(event)
+        yield event
+        return False
+
+    if decision != GoalContinuation.AutoResume:
+        return False
+
+    inject_continuation_prompt(mem, goal)
+    goal.resume_count += 1
+    _refresh_system_prompt(mem, registry, goal=goal.description)
+    event = make_goal_event(
+        "goal_resume",
+        f"Auto-resuming session goal ({goal.resume_count}/{goal.max_auto_resumes})",
+        goal=goal,
+    )
+    mem.record_event(event)
+    yield event
+    return True
+
+
+def event_to_sse(event: AgentEvent) -> str:
+    payload: dict[str, Any] = {
+        "type": event.type,
+        "content": event.content,
+        "metadata": event.metadata,
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"

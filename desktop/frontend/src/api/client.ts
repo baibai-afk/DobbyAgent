@@ -1,0 +1,331 @@
+export function apiBase(): string {
+  if (typeof window !== "undefined" && window.orionDesktop?.apiBase) {
+    return window.orionDesktop.apiBase;
+  }
+  return "";
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${apiBase()}${path}`, {
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || res.statusText);
+  }
+  return res.json() as Promise<T>;
+}
+
+export type AgentEvent = {
+  type: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type PausedPayload = {
+  type: "paused";
+  kind: "approval" | "ask_user";
+  tool?: string;
+  arguments?: Record<string, unknown>;
+  question?: string;
+};
+
+export async function getHealth() {
+  return request<{ status: string; app: string }>("/api/health");
+}
+
+export async function getSettings() {
+  return request<Record<string, unknown>>("/api/settings");
+}
+
+export async function patchSettings(body: Record<string, unknown>) {
+  return request<Record<string, unknown>>("/api/settings", {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listSessions(limit = 20) {
+  return request<Array<{ id: string; title: string; updated_at: number }>>(
+    `/api/sessions?limit=${limit}`
+  );
+}
+
+export async function createSession(title: string) {
+  return request<{ session_id: string; title: string }>("/api/sessions", {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteSession(id: string) {
+  return request<{ ok: boolean }>(`/api/sessions/${id}`, { method: "DELETE" });
+}
+
+export type SessionGoal = {
+  session_id: string;
+  description: string;
+  state: string;
+  tokens_used: number;
+  token_budget: number;
+  budget_pct?: number;
+  resume_count?: number;
+  max_auto_resumes?: number;
+};
+
+export async function getSessionGoal(sessionId: string) {
+  return request<{ goal: SessionGoal | null; status_text: string }>(`/api/sessions/${sessionId}/goal`);
+}
+
+export async function goalAction(
+  sessionId: string,
+  action: "start" | "pause" | "resume" | "cancel" | "status",
+  description?: string
+) {
+  return request<{ message: string; goal: SessionGoal | null; status_text: string }>(
+    `/api/sessions/${sessionId}/goal`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action, description: description || "" }),
+    }
+  );
+}
+
+export async function attachToSession(sessionId: string, paths: string[]) {
+  return request<{ count: number; attached: Array<Record<string, unknown>> }>(
+    `/api/sessions/${sessionId}/attach`,
+    {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }
+  );
+}
+
+export async function attachFilesToSession(sessionId: string, files: File[]) {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  const res = await fetch(`${apiBase()}/api/sessions/${sessionId}/attach-files`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json() as Promise<{ count: number; attached: Array<Record<string, unknown>> }>;
+}
+
+export async function listSkills() {
+  return request<Array<{ name: string; description: string; path: string; source: string }>>(
+    "/api/skills"
+  );
+}
+
+export async function initSkill(name: string, description: string) {
+  return request<{ path: string; name: string }>("/api/skills/init", {
+    method: "POST",
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export async function getMemory() {
+  return request<Record<string, unknown>>("/api/memory");
+}
+
+export async function memoryAction(action: "index" | "export" | "cluster" | "decay") {
+  return request<Record<string, unknown>>(`/api/memory/${action}`, { method: "POST", body: "{}" });
+}
+
+export async function listProposals() {
+  return request<Array<Record<string, unknown>>>("/api/memory/proposals");
+}
+
+export type KbDocument = {
+  path: string;
+  filename: string;
+  collection: string;
+  indexed_at?: number;
+  stale?: boolean;
+};
+
+export async function kbCollections() {
+  return request<Array<{ collection: string; doc_count: number }>>("/api/kb/collections?scope=kb");
+}
+
+export async function kbDocuments(collection?: string) {
+  const params = new URLSearchParams({ scope: "kb" });
+  if (collection) params.set("collection", collection);
+  return request<KbDocument[]>(`/api/kb/documents?${params}`);
+}
+
+export async function kbUpload(paths: string[], collection: string) {
+  return request<{ uploaded: string[]; errors: string[] }>("/api/kb/upload", {
+    method: "POST",
+    body: JSON.stringify({ paths, collection }),
+  });
+}
+
+export async function kbUploadFiles(files: File[], collection: string) {
+  const form = new FormData();
+  form.append("collection", collection);
+  for (const file of files) form.append("files", file);
+  const res = await fetch(`${apiBase()}/api/kb/upload-files`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json() as Promise<{ uploaded: string[]; errors: string[] }>;
+}
+
+export async function kbRemove(relPath: string) {
+  return request<{ ok: boolean }>(
+    `/api/kb/documents?rel_path=${encodeURIComponent(relPath)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function listSchedules() {
+  return request<Array<Record<string, unknown>>>("/api/schedules");
+}
+
+export async function createSchedule(body: Record<string, unknown>) {
+  return request<Record<string, unknown>>("/api/schedules", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteSchedule(id: string) {
+  return request<{ ok: boolean }>(`/api/schedules/${id}`, { method: "DELETE" });
+}
+
+export async function runSchedule(id: string) {
+  return request<Record<string, unknown>>(`/api/schedules/${id}/run`, { method: "POST" });
+}
+
+export async function listPlugins() {
+  return request<Array<Record<string, unknown>>>("/api/plugins");
+}
+
+export async function togglePlugin(name: string, enabled: boolean) {
+  return request<{ ok: boolean }>("/api/plugins/toggle", {
+    method: "POST",
+    body: JSON.stringify({ name, enabled }),
+  });
+}
+
+export async function installPlugin(source: string) {
+  return request<{ name: string }>("/api/plugins/install", {
+    method: "POST",
+    body: JSON.stringify({ source }),
+  });
+}
+
+export type FilePreviewData = {
+  kind: "text" | "binary";
+  path: string;
+  filename: string;
+  size: number;
+  modified_at: number;
+  content?: string;
+  truncated?: boolean;
+  mime?: string;
+  data_url?: string;
+};
+
+export type UrlPreviewData = {
+  kind: "url";
+  url: string;
+};
+
+export async function previewWorkspaceFile(path: string) {
+  const q = new URLSearchParams({ path });
+  return request<FilePreviewData>(`/api/workspace/preview?${q}`);
+}
+
+export async function previewUrl(url: string) {
+  const q = new URLSearchParams({ url });
+  return request<UrlPreviewData>(`/api/workspace/preview?${q}`);
+}
+
+export async function* streamChat(body: {
+  message: string;
+  session_id?: string | null;
+  model?: string | null;
+  prompt_profile?: string | null;
+  resume?: boolean;
+  goal_mode?: boolean;
+}): AsyncGenerator<{ event: string; data: unknown }> {
+  const res = await fetch(`${apiBase()}/api/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) throw new Error(await res.text());
+  const sessionHeader = res.headers.get("X-Session-Id");
+  if (sessionHeader) localStorage.setItem("orion_session_id", sessionHeader);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      let event = "message";
+      let dataStr = "";
+      for (const line of part.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) continue;
+      try {
+        yield { event, data: JSON.parse(dataStr) };
+      } catch {
+        yield { event, data: dataStr };
+      }
+    }
+  }
+}
+
+export async function* streamResume(body: {
+  session_id: string;
+  approved?: boolean;
+  answer?: string;
+}): AsyncGenerator<{ event: string; data: unknown }> {
+  const res = await fetch(`${apiBase()}/api/chat/resume`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) throw new Error(await res.text());
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      let event = "message";
+      let dataStr = "";
+      for (const line of part.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) continue;
+      try {
+        yield { event, data: JSON.parse(dataStr) };
+      } catch {
+        yield { event, data: dataStr };
+      }
+    }
+  }
+}

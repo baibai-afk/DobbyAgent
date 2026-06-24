@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from agent.branding import APP_NAME
+from agent.config import get_settings
+from agent.desktop.chat import get_or_create_runtime, resume_session, stream_agent_events
+from agent.desktop.routes_goal import prepare_goal_for_chat, router as goal_router
+from agent.desktop.routes_kb import router as kb_router
+from agent.desktop.routes_memory import router as memory_router
+from agent.desktop.routes_plugins import router as plugins_router
+from agent.desktop.routes_schedule import router as schedule_router
+from agent.desktop.routes_sessions import router as sessions_router
+from agent.desktop.routes_settings import router as settings_router
+from agent.desktop.routes_skills import router as skills_router
+from agent.desktop.routes_workspace import router as workspace_router
+from agent.desktop.schemas import ChatResumeRequest, ChatStreamRequest
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title=f"{APP_NAME} Desktop", version="1.0.0")
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "app": APP_NAME}
+
+    @app.post("/api/chat/stream")
+    async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
+        if not body.message.strip() and not body.resume:
+            raise HTTPException(status_code=400, detail="message is required")
+        try:
+            runtime = get_or_create_runtime(
+                session_id=body.session_id,
+                model=body.model,
+                prompt_profile=body.prompt_profile,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        goal = body.message.strip() or "continue"
+        if body.goal_mode and goal != "continue":
+            try:
+                prepare_goal_for_chat(runtime.memory, goal, goal_mode=True)
+                from agent.session_store import save_session
+
+                save_session(runtime.memory, force=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            stream_agent_events(goal=goal, runtime=runtime, resume=body.resume),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Session-Id": runtime.memory.session_id or "",
+            },
+        )
+
+    @app.post("/api/chat/resume")
+    async def chat_resume(body: ChatResumeRequest) -> StreamingResponse:
+        try:
+            runtime = resume_session(
+                session_id=body.session_id,
+                approved=body.approved,
+                answer=body.answer,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            stream_agent_events(goal="", runtime=runtime, resume=True),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Session-Id": runtime.memory.session_id or "",
+            },
+        )
+
+    app.include_router(sessions_router)
+    app.include_router(goal_router)
+    app.include_router(skills_router)
+    app.include_router(memory_router)
+    app.include_router(kb_router)
+    app.include_router(schedule_router)
+    app.include_router(plugins_router)
+    app.include_router(settings_router)
+    app.include_router(workspace_router)
+
+    return app

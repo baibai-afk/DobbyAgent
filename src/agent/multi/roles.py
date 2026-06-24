@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+from agent.config import get_settings
+
+ROLES = frozenset({
+    "explorer",
+    "coder",
+    "reviewer",
+    "planner",
+    "general",
+    "retriever",
+    "validator",
+    "creative",
+    "ops",
+})
+
+SPAWN_TOOLS = frozenset({"spawn_subagent", "spawn_subagents"})
+
+BUS_TOOLS = frozenset({"post_agent_message", "list_agent_messages"})
+
+EXPLORER_TOOLS = frozenset({
+    "read_file",
+    "list_directory",
+    "search_files",
+    "http_request",
+    "list_skills",
+    "load_skill",
+    "finish_task",
+    "web_search",
+    "extract_page",
+    "browser_navigate",
+    "browser_screenshot",
+    "browser_extract",
+    "browser_close",
+    "analyze_image",
+    "collaborative_reason",
+})
+
+WEB_READONLY_TOOLS = frozenset({
+    "web_search",
+    "extract_page",
+    "browser_navigate",
+    "browser_screenshot",
+    "browser_extract",
+    "browser_close",
+    "analyze_image",
+    "collaborative_reason",
+})
+
+CODER_TOOLS = EXPLORER_TOOLS | frozenset({
+    "write_file",
+    "edit_file",
+    "run_command",
+    "run_python",
+    "verify_project",
+})
+
+REVIEWER_TOOLS = frozenset({
+    "read_file",
+    "list_directory",
+    "search_files",
+    "http_request",
+    "list_skills",
+    "load_skill",
+    "finish_task",
+})
+
+PLANNER_TOOLS = frozenset({
+    "read_file",
+    "list_directory",
+    "search_files",
+    "list_skills",
+    "load_skill",
+    "finish_task",
+})
+
+RETRIEVER_EXTRA = frozenset({"semantic_search", "kb_search"})
+
+VALIDATOR_EXTRA = frozenset({"fact_check", "collaborative_reason"})
+
+CREATIVE_TOOLS = frozenset({
+    "read_file",
+    "list_directory",
+    "search_files",
+    "http_request",
+    "list_skills",
+    "load_skill",
+    "finish_task",
+    "web_search",
+    "extract_page",
+    "browser_navigate",
+    "browser_screenshot",
+    "browser_extract",
+    "browser_close",
+    "analyze_image",
+    "collaborative_reason",
+    "generate_image",
+    "text_to_speech",
+    "write_file",
+})
+
+OPS_EXTRA = frozenset({"create_schedule", "list_schedules", "remove_schedule"})
+
+ROLE_DESCRIPTIONS = {
+    "explorer": "Research and read-only investigation: find files, read code, gather facts.",
+    "coder": "Implementation: edit files, run commands and Python; uses external coder CLI when CODER_CLI_ENABLED.",
+    "reviewer": "Review work: read files and provide feedback without making changes.",
+    "planner": "Planning: read the codebase structure and return a concise step plan via finish_task.",
+    "general": "General execution with most tools except spawning nested subagents.",
+    "retriever": "Retrieval: search workspace and knowledge base; gather evidence with citations.",
+    "validator": "Validation: cross-check claims, compare findings, flag conflicts with structured output.",
+    "creative": "Creative: brainstorm options, drafts, media; propose multiple approaches without shell edits.",
+    "ops": "Operations: run commands, configure schedules, deploy or maintain workspace infrastructure.",
+}
+
+
+def normalize_role(role: str) -> str:
+    normalized = role.strip().lower()
+    if normalized not in ROLES:
+        return "general"
+    return normalized
+
+
+def _retrieval_tools() -> set[str]:
+    settings = get_settings()
+    tools: set[str] = set()
+    if settings.rag_enabled:
+        tools.add("semantic_search")
+    if settings.kb_enabled or settings.kb_qna_enabled:
+        tools.add("kb_search")
+    return tools
+
+
+def tools_for_role(role: str, *, depth: int, max_depth: int) -> frozenset[str]:
+    role = normalize_role(role)
+    settings = get_settings()
+
+    if role == "explorer":
+        allowed = set(EXPLORER_TOOLS)
+    elif role == "coder":
+        allowed = set(CODER_TOOLS)
+    elif role == "reviewer":
+        allowed = set(REVIEWER_TOOLS)
+    elif role == "planner":
+        allowed = set(PLANNER_TOOLS)
+    elif role == "retriever":
+        allowed = set(EXPLORER_TOOLS) | _retrieval_tools()
+    elif role == "validator":
+        allowed = set(REVIEWER_TOOLS) | set(VALIDATOR_EXTRA)
+        if settings.web_search_enabled:
+            allowed.add("fact_check")
+    elif role == "creative":
+        allowed = set(CREATIVE_TOOLS)
+    elif role == "ops":
+        allowed = set(CODER_TOOLS)
+        if settings.schedule_enabled:
+            allowed |= OPS_EXTRA
+    else:
+        allowed = set(CODER_TOOLS) | {"ask_user", "http_request", "save_skill"} | set(WEB_READONLY_TOOLS) | {
+            "browser_click",
+            "browser_type",
+            "generate_image",
+            "text_to_speech",
+        }
+
+    if settings.multi_agent_bus_enabled:
+        allowed |= BUS_TOOLS
+
+    allowed.discard("update_goal")
+    allowed -= SPAWN_TOOLS
+    return frozenset(allowed)
+
+
+def mcp_allowed_for_role(role: str, tool_name: str) -> bool:
+    if not tool_name.startswith("mcp_"):
+        return True
+    role = normalize_role(role)
+    if role in {"explorer", "reviewer", "planner", "retriever", "validator"}:
+        return False
+    return True
+
+
+def build_role_system_prompt(role: str, task: str, context: str | None = None) -> str:
+    settings = get_settings()
+    workspace = settings.resolve_workspace()
+    role = normalize_role(role)
+    description = ROLE_DESCRIPTIONS[role]
+
+    context_section = ""
+    if context and context.strip():
+        context_section = f"\nBackground from parent agent:\n{context.strip()}\n"
+
+    bus_section = ""
+    if settings.multi_agent_bus_enabled:
+        bus_section = """
+Message bus: use post_agent_message to share findings under a topic; list_agent_messages to read peers.
+"""
+
+    role_hints = ""
+    if role == "validator":
+        role_hints = "\nOutput structured findings: agreements, conflicts, and confidence in finish_task summary.\n"
+    elif role == "creative":
+        role_hints = "\nPropose 2-3 distinct creative options before recommending one.\n"
+    elif role == "retriever":
+        role_hints = "\nCite paths and sources; prefer kb_search/semantic_search when available.\n"
+    elif role == "ops":
+        role_hints = "\nFocus on runnable ops steps; prefer idempotent commands and verify outcomes.\n"
+
+    return f"""You are a specialized subagent with role: {role}.
+{description}
+
+Workspace root: {workspace}
+{context_section}{bus_section}{role_hints}
+Your assigned subtask:
+{task.strip()}
+
+Guidelines:
+1. Focus only on this subtask; do not expand scope.
+2. Use available tools step by step.
+3. When done, call finish_task with JSON handoff:
+   {{"status":"done|partial|blocked","summary":"...","files_changed":[],"commands_run":[],"artifacts":[],"blockers":[],"verify_suggestions":[]}}
+4. Do not call update_goal or spawn_subagent.
+5. Keep outputs concise; the parent agent will integrate your result.
+
+Work efficiently and report concrete results."""
