@@ -26,7 +26,7 @@ from textual.worker import Worker
 
 
 from agent.branding import APP_NAME
-from agent.config import AVAILABLE_MODELS, get_recent_workspaces, get_settings, reset_settings, update_settings
+from agent.config import all_available_models, get_recent_workspaces, get_settings, reset_settings, update_settings
 
 from agent.interaction import apply_answer, apply_approval
 
@@ -170,7 +170,7 @@ class AgentTuiApp(App):
 
         self.exit_on_done = exit_on_done
 
-        self.available_models = models or list(AVAILABLE_MODELS)
+        self.available_models = models or all_available_models()
 
         self.stats = SessionStats()
 

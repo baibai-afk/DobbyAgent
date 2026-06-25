@@ -30,6 +30,30 @@ class TestDesktopApi(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), [])
 
+    def test_init_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.skills.init.get_settings") as mock_settings:
+                from agent.config import Settings
+
+                mock_settings.return_value = Settings(workspace_root=workspace)
+                res = self.client.post(
+                    "/api/skills/init",
+                    json={"name": "code-review", "description": "Review code"},
+                )
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertEqual(data["name"], "code-review")
+                self.assertTrue(Path(data["path"]).is_file())
+
+    def test_init_skill_invalid_name(self) -> None:
+        res = self.client.post(
+            "/api/skills/init",
+            json={"name": "Bad Name", "description": "x"},
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("detail", res.json())
+
     def test_list_sessions(self) -> None:
         with patch("agent.desktop.routes_sessions.list_sessions", return_value=[]):
             res = self.client.get("/api/sessions")

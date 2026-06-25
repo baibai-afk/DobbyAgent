@@ -15,7 +15,14 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from agent.branding import APP_NAME
-from agent.config import AVAILABLE_MODELS, get_recent_workspaces, get_settings, reset_settings, update_settings
+from agent.config import (
+    all_available_models,
+    get_recent_workspaces,
+    get_settings,
+    reset_settings,
+    update_settings,
+)
+from agent.custom_models import get_custom_models, public_custom_models
 from agent.goal.commands import execute_goal_command, format_goal_status
 from agent.goal.parser import GoalCommand, parse_budget_token, parse_goal_command
 from agent.goal.service import GoalTransitionError
@@ -44,13 +51,14 @@ from agent.plugins.registry import (
     list_plugins,
     search_catalog,
 )
+from agent.skills.init import init_skill as create_skill_template
 from agent.skills.registry import get_skill_registry
-from agent.skills.writer import SkillWriteError, write_skill
 from agent.tui import run_agent_tui
 from agent.tui.plain import print_event
 
 app = typer.Typer(help=f"{APP_NAME} - task execution AI agent")
 config_app = typer.Typer(help="Manage API keys and agent settings")
+models_app = typer.Typer(help="Manage custom LLM models")
 goal_app = typer.Typer(help="Manage session goals")
 skills_app = typer.Typer(help="Manage Agent Skills")
 schedule_app = typer.Typer(help="Manage scheduled agent jobs")
@@ -70,6 +78,7 @@ data_app = typer.Typer(help="Manage local agent data")
 dashboard_app = typer.Typer(help="Operations dashboard")
 desktop_app = typer.Typer(help="Desktop UI API")
 app.add_typer(config_app, name="config")
+config_app.add_typer(models_app, name="models")
 app.add_typer(goal_app, name="goal")
 app.add_typer(skills_app, name="skills")
 app.add_typer(schedule_app, name="schedule")
@@ -252,7 +261,7 @@ def run(
         memory=memory,
         interactive=False,
         exit_on_done=exit_on_done,
-        models=list(AVAILABLE_MODELS),
+        models=all_available_models(),
     )
 
 
@@ -302,7 +311,7 @@ def chat(
         memory=memory,
         interactive=True,
         exit_on_done=False,
-        models=list(AVAILABLE_MODELS),
+        models=all_available_models(),
     )
 
 
@@ -342,26 +351,11 @@ def skills_init(
     ),
 ) -> None:
     """Create a new skill template under .agent/skills/."""
-    settings = get_settings()
-    body = f"""# {name.replace("-", " ").title()}
-
-Describe the workflow steps the agent should follow when this skill applies.
-
-1. Step one
-2. Step two
-3. Call `finish_task` with a summary when done.
-"""
-    try:
-        skill_file = write_skill(
-            name,
-            description,
-            body,
-            workspace=settings.resolve_workspace(),
-        )
-    except SkillWriteError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(1) from exc
-    console.print(f"[green]Created[/green] {skill_file}")
+    path, error = create_skill_template(name, description)
+    if error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]Created[/green] {path}")
     console.print("[dim]Edit SKILL.md, then run: agent skills list[/dim]")
 
 
@@ -673,6 +667,16 @@ def config_show() -> None:
         configured = "yes" if info["configured"] else "no"
         masked = info["masked"] or "-"
         table.add_row(f"{provider}_api_key", f"configured={configured}  {masked}")
+    custom = public_custom_models()
+    if custom:
+        table.add_row("custom_models", str(len(custom)))
+        for entry in custom:
+            label = entry.get("label") or entry["model"]
+            base = entry.get("api_base") or "-"
+            key = "yes" if entry.get("api_key_configured") else "no"
+            table.add_row(f"  {label}", f"{entry['model']}  base={base}  key={key}")
+    elif get_custom_models():
+        table.add_row("custom_models", str(len(get_custom_models())))
     console.print(table)
     console.print(f"[dim]Settings file: {get_settings().resolve_workspace() / '.agent' / 'settings.json'}[/dim]")
 
@@ -769,6 +773,51 @@ def config_clear(
     update_settings(updates)
     console.print("[green]API key(s) cleared.[/green]")
     config_show()
+
+
+@models_app.command("list")
+def config_models_list() -> None:
+    """List preset and custom models."""
+    table = Table(title="Available Models")
+    table.add_column("Model ID", style="cyan")
+    table.add_column("Kind")
+    custom_ids = {entry["model"] for entry in get_custom_models()}
+    for model_id in all_available_models():
+        kind = "custom" if model_id in custom_ids else "preset"
+        table.add_row(model_id, kind)
+    console.print(table)
+
+
+@models_app.command("add")
+def config_models_add(
+    model_id: str = typer.Argument(..., help="LiteLLM model id, e.g. ollama/llama3.2"),
+    label: str = typer.Option("", "--label", "-l", help="Display label"),
+    api_base: str = typer.Option("", "--api-base", help="API base URL for gateways"),
+    api_key: str = typer.Option("", "--api-key", help="Per-model API key"),
+) -> None:
+    """Add or update a custom model in .agent/settings.json."""
+    entry: dict[str, str] = {"model": model_id.strip(), "label": label.strip(), "api_base": api_base.strip()}
+    if api_key.strip():
+        entry["api_key"] = api_key.strip()
+    try:
+        update_settings({"add_custom_model_entry": entry})
+    except (ValueError, OSError) as exc:
+        console.print(f"[red]Failed to save model:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]Saved custom model:[/green] {model_id}")
+
+
+@models_app.command("remove")
+def config_models_remove(
+    model_id: str = typer.Argument(..., help="Model id to remove from custom list"),
+) -> None:
+    """Remove a custom model."""
+    try:
+        update_settings({"remove_custom_model": model_id.strip()})
+    except (ValueError, OSError) as exc:
+        console.print(f"[red]Failed to remove model:[/red] {exc}")
+        raise typer.Exit(1) from exc
+    console.print(f"[green]Removed custom model:[/green] {model_id}")
 
 
 @mcp_app.command("list")

@@ -190,23 +190,12 @@ export function SettingsPage() {
     });
   };
 
-  const saveButton = (
-    <button
-      type="button"
-      className="btn shrink-0"
-      onClick={() => void save()}
-      disabled={testing}
-    >
-      {testing ? "保存中…" : "保存"}
-    </button>
-  );
-
   return (
-    <Page title="API 配置" actions={saveButton}>
+    <Page title="API 配置">
       <p className="text-sm text-muted mb-4">
         配置 LLM 提供商 API Key、默认模型与自定义模型。预设模型只需对应 Key；第三方网关请填写 API Base 与 Key。
       </p>
-      <div className="max-w-2xl space-y-4 pr-1">
+      <div className="max-w-2xl space-y-4 pr-1 pb-4">
         {PROVIDERS.map((p) => {
           const status = keys[p.id];
           return (
@@ -320,9 +309,9 @@ export function SettingsPage() {
           )}
         </div>
 
-        <div className="sticky bottom-0 pt-4 pb-2 bg-gradient-to-t from-white from-80% to-transparent">
-          {saveButton}
-        </div>
+        <button type="button" className="btn" onClick={() => void save()} disabled={testing}>
+          {testing ? "保存中…" : "保存"}
+        </button>
         {msg && <p className="text-sm text-muted">{msg}</p>}
         {testResults.length > 0 && (
           <ul className="text-sm space-y-1 border border-border rounded-lg p-3">

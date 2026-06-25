@@ -6,15 +6,44 @@ export function apiBase(): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${apiBase()}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}${path}`, {
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      ...init,
+    });
+  } catch (e) {
+    const base = apiBase() || "(未配置 API 地址)";
+    throw new Error(
+      `无法连接 Desktop API（${base}）。请确认已运行 agent desktop serve 或 npm run dev。${e instanceof Error ? ` ${e.message}` : ""}`
+    );
+  }
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(text || res.statusText);
+    let message = text || res.statusText;
+    try {
+      const data = JSON.parse(text) as { detail?: string | Array<{ msg?: string }> };
+      if (typeof data.detail === "string") message = data.detail;
+      else if (Array.isArray(data.detail)) {
+        message = data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+      }
+    } catch {
+      /* use raw text */
+    }
+    throw new Error(message);
   }
   return res.json() as Promise<T>;
+}
+
+export const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
+
+export function validateSkillId(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return "请输入 skill-id";
+  if (!SKILL_ID_PATTERN.test(trimmed)) {
+    return "skill-id 仅支持小写字母、数字、连字符与下划线，且须以字母或数字开头";
+  }
+  return null;
 }
 
 export type AgentEvent = {

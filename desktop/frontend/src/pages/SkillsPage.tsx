@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
-import { getSettings, initSkill, listSkills } from "../api/client";
+import { getSettings, initSkill, listSkills, validateSkillId } from "../api/client";
 
 type SkillRow = {
   name: string;
@@ -38,8 +38,9 @@ export function SkillsPage() {
   }, [location.pathname, reload]);
 
   const onInit = async () => {
-    if (!name.trim()) {
-      setMsg("请输入 skill-id");
+    const idError = validateSkillId(name);
+    if (idError) {
+      setMsg(idError);
       return;
     }
     try {
@@ -72,7 +73,7 @@ export function SkillsPage() {
                 className="input"
                 placeholder="code-review"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setName(e.target.value.toLowerCase())}
               />
             </label>
             <label className="block text-sm">
