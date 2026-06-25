@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AgentEvent,
   CustomModelEntry,
   PausedPayload,
   SessionGoal,
+  cancelChat,
   createDraftSession,
   getSessionGoal,
   getSettings,
@@ -13,7 +14,7 @@ import {
 } from "../api/client";
 import { useChatContext } from "../context/ChatContext";
 import { usePreview } from "../context/PreviewContext";
-import { ApprovalModal, ChatStream } from "../components/ChatStream";
+import { ApprovalModal, ChatMessageList, type ChatItem } from "../components/ChatStream";
 import { ChatInputBar } from "../components/ChatInputBar";
 import { GoalBar } from "../components/GoalBar";
 import { PreviewPanel } from "../components/PreviewPanel";
@@ -26,12 +27,18 @@ const CHIPS = [
   "列出可用技能并推荐一个",
 ];
 
+let itemCounter = 0;
+function nextItemId(prefix: string): string {
+  itemCounter += 1;
+  return `${prefix}-${itemCounter}-${Date.now()}`;
+}
+
 export function ChatPage() {
   const { sessionId, setSessionId, model, setModel, chatMode, setChatMode, planMode, setPlanMode } =
     useChatContext();
   const { target, handleAgentEvent, setPolling } = usePreview();
   const [input, setInput] = useState("");
-  const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [messages, setMessages] = useState<ChatItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState<PausedPayload | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -41,6 +48,25 @@ export function ChatPage() {
   const [attachMsg, setAttachMsg] = useState("");
   const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
   const [goalStatus, setGoalStatus] = useState("");
+  const activeSessionIdRef = useRef<string | null>(sessionId);
+  const prevSessionIdRef = useRef<string | null>(sessionId);
+
+  useEffect(() => {
+    const prev = prevSessionIdRef.current;
+    prevSessionIdRef.current = sessionId;
+    activeSessionIdRef.current = sessionId;
+    setSessionGoal(null);
+    setGoalStatus("");
+    if (sessionId === null) {
+      setMessages([]);
+      setPaused(null);
+      return;
+    }
+    if (prev !== null && prev !== sessionId) {
+      setMessages([]);
+      setPaused(null);
+    }
+  }, [sessionId]);
 
   const reloadSettings = () =>
     getSettings().then((s) => {
@@ -52,19 +78,21 @@ export function ChatPage() {
     });
 
   const reloadGoal = useCallback(async () => {
-    if (!sessionId) {
+    const sid = sessionId;
+    if (!sid) {
       setSessionGoal(null);
       setGoalStatus("");
       return;
     }
     try {
-      const data = await getSessionGoal(sessionId);
+      const data = await getSessionGoal(sid);
+      if (activeSessionIdRef.current !== sid) return;
       setSessionGoal(data.goal);
       setGoalStatus(data.status_text);
     } catch {
+      if (activeSessionIdRef.current !== sid) return;
       setSessionGoal(null);
       setGoalStatus("");
-      setSessionId(null);
     }
   }, [sessionId]);
 
@@ -74,7 +102,7 @@ export function ChatPage() {
 
   useEffect(() => {
     void reloadGoal();
-  }, [reloadGoal]);
+  }, [reloadGoal, sessionId]);
 
   useEffect(() => {
     setPolling(busy);
@@ -98,23 +126,40 @@ export function ChatPage() {
     if (sessionId) return sessionId;
     const row = await createDraftSession("New task");
     setSessionId(row.session_id);
+    activeSessionIdRef.current = row.session_id;
     return row.session_id;
   };
 
+  const appendAgentEvent = useCallback(
+    (ev: AgentEvent) => {
+      setMessages((prev) => [...prev, { kind: "agent", id: nextItemId("agent"), event: ev }]);
+      handleAgentEvent(ev);
+      if (ev.type === "goal_status" || ev.type === "goal_resume") {
+        void reloadGoal();
+      }
+    },
+    [handleAgentEvent, reloadGoal]
+  );
+
   const consumeStream = async (gen: AsyncGenerator<{ event: string; data: unknown }>) => {
     for await (const frame of gen) {
+      if (frame.event === "session") {
+        const data = frame.data as { session_id?: string };
+        if (data.session_id) {
+          activeSessionIdRef.current = data.session_id;
+          setSessionId(data.session_id);
+        }
+        continue;
+      }
       if (frame.event === "paused") {
         setPaused(frame.data as PausedPayload);
+        setBusy(false);
         break;
       }
       if (frame.event === "done") break;
       const ev = frame.data as AgentEvent;
       if (ev?.type) {
-        setEvents((prev) => [...prev, ev]);
-        handleAgentEvent(ev);
-        if (ev.type === "goal_status" || ev.type === "goal_resume") {
-          void reloadGoal();
-        }
+        appendAgentEvent(ev);
       }
     }
   };
@@ -122,10 +167,11 @@ export function ChatPage() {
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
+    setInput("");
     setBusy(true);
     setPaused(null);
-    setEvents([]);
     setAttachMsg("");
+    setMessages((prev) => [...prev, { kind: "user", id: nextItemId("user"), content: text }]);
     try {
       await consumeStream(
         streamChat({
@@ -137,49 +183,59 @@ export function ChatPage() {
           plan_mode: planMode,
         })
       );
-      const sid = localStorage.getItem("orion_session_id");
-      if (sid) setSessionId(sid);
-      else if (!sessionId) setSessionId(null);
-      setInput("");
       setChatMode("auto");
       setPlanMode(false);
       await reloadGoal();
     } catch (e) {
-      setEvents([{ type: "error", content: String(e) }]);
+      appendAgentEvent({ type: "error", content: String(e) });
     } finally {
       setBusy(false);
     }
   };
 
   const resume = async (body: { approved?: boolean; answer?: string }) => {
-    if (!sessionId) return;
+    const sid = activeSessionIdRef.current || sessionId;
+    if (!sid) return;
     setBusy(true);
     setPaused(null);
     try {
       await consumeStream(
         streamResume({
-          session_id: sessionId,
+          session_id: sid,
           approved: body.approved,
           answer: body.answer,
         })
       );
       await reloadGoal();
     } catch (e) {
-      setEvents((prev) => [...prev, { type: "error", content: String(e) }]);
+      appendAgentEvent({ type: "error", content: String(e) });
     } finally {
       setBusy(false);
     }
   };
 
-  const empty = !events.length && !busy;
+  const onCancel = async () => {
+    const sid = activeSessionIdRef.current || sessionId;
+    if (!sid || !busy) return;
+    try {
+      await cancelChat(sid);
+    } catch (e) {
+      appendAgentEvent({ type: "error", content: String(e) });
+    }
+  };
+
+  const empty = !messages.length && !busy;
   const previewOpen = target !== null;
+  const goalForSession =
+    sessionGoal && sessionId && sessionGoal.session_id === sessionId ? sessionGoal : null;
+  const showGoalBar = Boolean(sessionId && (busy || goalForSession));
 
   return (
     <div className="flex flex-1 min-h-0 h-full">
       <div className="flex flex-col flex-1 min-w-0 min-h-0">
-        {(busy || sessionGoal) && (
+        {showGoalBar && (
           <GoalBar
-            goal={sessionGoal}
+            goal={goalForSession}
             statusText={goalStatus}
             sessionId={sessionId}
             onUpdate={() => void reloadGoal()}
@@ -208,7 +264,7 @@ export function ChatPage() {
           </div>
         )}
 
-        {!empty && <ChatStream events={events} />}
+        {!empty && <ChatMessageList items={messages} />}
 
         {attachMsg && (
           <div className="px-4 py-1 text-xs text-muted text-center shrink-0">{attachMsg}</div>
@@ -218,6 +274,7 @@ export function ChatPage() {
           value={input}
           onChange={setInput}
           onSend={() => void send()}
+          onCancel={() => void onCancel()}
           busy={busy}
           model={model}
           models={models}
@@ -239,7 +296,7 @@ export function ChatPage() {
 
       {previewOpen && <PreviewPanel />}
 
-      {paused && sessionId && (
+      {paused && (
         <ApprovalModal
           paused={paused}
           onApprove={(ok) => void resume({ approved: ok })}

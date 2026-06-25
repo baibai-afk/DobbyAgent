@@ -11,6 +11,7 @@ web/node_modules/
 web/dist/
 desktop/frontend/node_modules/
 desktop/frontend/dist/
+desktop/frontend/*.tsbuildinfo
 desktop/node_modules/
 desktop/electron/dist/
 desktop/release/

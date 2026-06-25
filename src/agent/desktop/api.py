@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 
 from agent.branding import APP_NAME
 from agent.config import get_settings
-from agent.desktop.chat import get_or_create_runtime, resume_session, stream_agent_events
+from agent.desktop.chat import cancel_session, get_or_create_runtime, resume_session, stream_agent_events
 from agent.desktop.routes_goal import prepare_turn_goal, router as goal_router
 from agent.desktop.routes_kb import router as kb_router
 from agent.desktop.routes_memory import router as memory_router
@@ -16,7 +16,7 @@ from agent.desktop.routes_sessions import router as sessions_router
 from agent.desktop.routes_settings import router as settings_router
 from agent.desktop.routes_skills import router as skills_router
 from agent.desktop.routes_workspace import router as workspace_router
-from agent.desktop.schemas import ChatResumeRequest, ChatStreamRequest
+from agent.desktop.schemas import ChatCancelRequest, ChatResumeRequest, ChatStreamRequest
 
 
 def create_app() -> FastAPI:
@@ -102,6 +102,14 @@ def create_app() -> FastAPI:
                 "X-Session-Id": runtime.memory.session_id or "",
             },
         )
+
+    @app.post("/api/chat/cancel")
+    async def chat_cancel(body: ChatCancelRequest) -> dict[str, str]:
+        try:
+            cancel_session(session_id=body.session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"status": "cancelled"}
 
     app.include_router(sessions_router)
     app.include_router(goal_router)

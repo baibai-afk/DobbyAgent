@@ -7,6 +7,7 @@ import {
   Monitor,
   Paperclip,
   Send,
+  Square,
 } from "lucide-react";
 import {
   attachFilesToSession,
@@ -21,6 +22,7 @@ type ChatInputBarProps = {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
+  onCancel?: () => void;
   busy: boolean;
   model: string;
   models: string[];
@@ -53,6 +55,7 @@ export function ChatInputBar({
   value,
   onChange,
   onSend,
+  onCancel,
   busy,
   model,
   models,
@@ -344,6 +347,17 @@ export function ChatInputBar({
               <Monitor className="w-3.5 h-3.5" />
               选择文件夹
             </button>
+            {busy && onCancel && (
+              <button
+                type="button"
+                className="px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm hover:bg-amber-100 flex items-center gap-1.5"
+                onClick={onCancel}
+                title="暂停 Agent"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                暂停
+              </button>
+            )}
             <button
               type="button"
               className="send-btn"

@@ -357,6 +357,24 @@ class TestDesktopApi(unittest.TestCase):
         self.assertEqual(data["kind"], "url")
         self.assertEqual(data["url"], "https://example.com/page")
 
+    def test_chat_cancel_sets_cancel_event(self) -> None:
+        from agent.desktop import chat as chat_mod
+
+        runtime = chat_mod.create_draft_runtime()
+        sid = runtime.memory.session_id
+        chat_mod._runtimes[sid] = runtime
+        self.assertIsNone(runtime.memory.cancel_event)
+
+        res = self.client.post("/api/chat/cancel", json={"session_id": sid})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["status"], "cancelled")
+        self.assertIsNotNone(runtime.memory.cancel_event)
+        self.assertTrue(runtime.memory.cancel_event.is_set())
+
+    def test_chat_cancel_unknown_session(self) -> None:
+        res = self.client.post("/api/chat/cancel", json={"session_id": "missing-session"})
+        self.assertEqual(res.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

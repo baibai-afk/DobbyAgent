@@ -58,6 +58,7 @@ export type PausedPayload = {
   tool?: string;
   arguments?: Record<string, unknown>;
   question?: string;
+  warning?: string | null;
 };
 
 export type CustomModelEntry = {
@@ -313,6 +314,23 @@ export async function previewUrl(url: string) {
   return request<UrlPreviewData>(`/api/workspace/preview?${q}`);
 }
 
+function syncSessionFromResponse(res: Response): string | null {
+  const sessionHeader = res.headers.get("X-Session-Id");
+  if (sessionHeader) {
+    localStorage.setItem("orion_session_id", sessionHeader);
+    return sessionHeader;
+  }
+  localStorage.removeItem("orion_session_id");
+  return null;
+}
+
+export async function cancelChat(sessionId: string) {
+  return request<{ status: string }>("/api/chat/cancel", {
+    method: "POST",
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+}
+
 export async function* streamChat(body: {
   message: string;
   session_id?: string | null;
@@ -328,6 +346,11 @@ export async function* streamChat(body: {
     body: JSON.stringify(body),
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
+
+  const sessionId = syncSessionFromResponse(res);
+  if (sessionId) {
+    yield { event: "session", data: { session_id: sessionId } };
+  }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -355,10 +378,6 @@ export async function* streamChat(body: {
       }
     }
   }
-
-  const sessionHeader = res.headers.get("X-Session-Id");
-  if (sessionHeader) localStorage.setItem("orion_session_id", sessionHeader);
-  else localStorage.removeItem("orion_session_id");
 }
 
 export async function* streamResume(body: {
@@ -372,6 +391,11 @@ export async function* streamResume(body: {
     body: JSON.stringify(body),
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
+
+  const sessionId = syncSessionFromResponse(res);
+  if (sessionId) {
+    yield { event: "session", data: { session_id: sessionId } };
+  }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

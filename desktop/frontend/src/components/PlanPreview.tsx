@@ -12,12 +12,13 @@ type PlanPreviewProps = {
 };
 
 export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps) {
-  const nodes = planNodes?.length
+  const nodes: PlanNode[] = planNodes?.length
     ? planNodes
     : (subtasks || []).map((task, i) => ({
         id: String(i + 1),
         task,
         deps: [] as string[],
+        status: "pending",
       }));
 
   return (

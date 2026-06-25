@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -19,6 +19,10 @@ class ChatResumeRequest(BaseModel):
     session_id: str
     approved: bool | None = None
     answer: str | None = None
+
+
+class ChatCancelRequest(BaseModel):
+    session_id: str
 
 
 class SessionCreateRequest(BaseModel):

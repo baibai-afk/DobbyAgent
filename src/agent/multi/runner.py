@@ -132,6 +132,7 @@ def _child_event_sink(
     buffer: SubagentRunBuffer,
     role: str,
     depth: int,
+    run_id: str | None = None,
 ) -> Callable[[AgentEvent], None]:
     def sink(child_event: AgentEvent) -> None:
         if child_event.type not in {"thought", "tool_call", "tool_result", "final", "error"}:
@@ -142,6 +143,7 @@ def _child_event_sink(
             metadata={
                 "role": role,
                 "depth": depth,
+                "run_id": run_id,
                 "sub_type": child_event.type,
                 **child_event.metadata,
             },
@@ -368,7 +370,13 @@ def _execute_subagent(
     )
     _record_subagent_event(parent_memory, buffer, start_event)
 
-    child_sink = _child_event_sink(parent_memory, buffer, role, depth)
+    child_sink = _child_event_sink(
+        parent_memory,
+        buffer,
+        role,
+        depth,
+        child_trace_id or effective_run_id,
+    )
     from agent.loop import AgentLoop
 
     loop = AgentLoop(

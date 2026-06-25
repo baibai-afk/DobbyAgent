@@ -97,6 +97,15 @@ def remove_runtime(session_id: str) -> None:
         _runtimes.pop(session_id, None)
 
 
+def cancel_session(*, session_id: str) -> None:
+    runtime = get_runtime(session_id)
+    if runtime is None:
+        raise ValueError(f"Session not found: {session_id}")
+    if runtime.memory.cancel_event is None:
+        runtime.memory.cancel_event = threading.Event()
+    runtime.memory.cancel_event.set()
+
+
 async def stream_agent_events(
     *,
     goal: str,
@@ -113,6 +122,7 @@ async def stream_agent_events(
         try:
             with runtime.lock:
                 runtime.running = True
+                runtime.memory.cancel_event = threading.Event()
                 runtime.memory.subagent_event_sink = lambda ev: asyncio.run_coroutine_threadsafe(
                     queue.put(ev), loop
                 ).result()
@@ -125,12 +135,22 @@ async def stream_agent_events(
                     asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
                     if runtime.memory.pending is not None:
                         paused_mid_stream = True
+                        pending = runtime.memory.pending
+                        tool_call = pending.tool_call
+                        tool_name = tool_call.get("name")
+                        arguments = tool_call.get("arguments", {}) or {}
+                        warning: str | None = None
+                        if pending.kind == "approval" and tool_name == "run_command":
+                            from agent.approval import command_risk_warning
+
+                            warning = command_risk_warning(str(arguments.get("command", "")))
                         paused = {
                             "type": "paused",
-                            "kind": runtime.memory.pending.kind,
-                            "tool": runtime.memory.pending.tool_call.get("name"),
-                            "arguments": runtime.memory.pending.tool_call.get("arguments", {}),
-                            "question": runtime.memory.pending.tool_call.get("arguments", {}).get("question"),
+                            "kind": pending.kind,
+                            "tool": tool_name,
+                            "arguments": arguments,
+                            "question": arguments.get("question") if isinstance(arguments, dict) else None,
+                            "warning": warning,
                         }
                         asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
                         break
@@ -144,6 +164,7 @@ async def stream_agent_events(
             asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
         finally:
             runtime.memory.subagent_event_sink = None
+            runtime.memory.cancel_event = None
             runtime.running = False
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 

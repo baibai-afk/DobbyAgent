@@ -1565,8 +1565,6 @@ SCHEDULE_TIMEZONE=Asia/Shanghai
 
 生产环境请保持 Docker 启用并限制工作区访问。
 
-**Git 提交说明：** 若使用 Cursor Agent 提交代码，请在 Cursor **Settings → Agents → Commit Attribution** 中关闭自动署名，避免 commit 中出现 `Co-authored-by: Cursor`。也可将 [`scripts/prepare-commit-msg`](scripts/prepare-commit-msg) 安装为 Git hook 自动剔除该 trailer。
-
 ## 项目结构
 
 ```
