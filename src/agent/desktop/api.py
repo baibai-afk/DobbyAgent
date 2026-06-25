@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from agent.branding import APP_NAME
 from agent.config import get_settings
 from agent.desktop.chat import get_or_create_runtime, resume_session, stream_agent_events
-from agent.desktop.routes_goal import prepare_goal_for_chat, router as goal_router
+from agent.desktop.routes_goal import prepare_turn_goal, router as goal_router
 from agent.desktop.routes_kb import router as kb_router
 from agent.desktop.routes_memory import router as memory_router
 from agent.desktop.routes_plugins import router as plugins_router
@@ -48,9 +48,10 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         goal = body.message.strip() or "continue"
-        if body.goal_mode and goal != "continue":
+        turn_goal_mode = bool(body.goal_mode and goal != "continue")
+        if turn_goal_mode:
             try:
-                prepare_goal_for_chat(runtime.memory, goal, goal_mode=True)
+                prepare_turn_goal(runtime.memory, goal)
                 from agent.session_store import save_session
 
                 save_session(runtime.memory, force=True)
@@ -58,7 +59,12 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return StreamingResponse(
-            stream_agent_events(goal=goal, runtime=runtime, resume=body.resume),
+            stream_agent_events(
+                goal=goal,
+                runtime=runtime,
+                resume=body.resume,
+                goal_mode=turn_goal_mode,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -78,8 +84,18 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        from agent.goal.models import GoalState
+
+        goal = runtime.memory.session_goal
+        resume_goal_mode = goal is not None and goal.state == GoalState.Active
+
         return StreamingResponse(
-            stream_agent_events(goal="", runtime=runtime, resume=True),
+            stream_agent_events(
+                goal="",
+                runtime=runtime,
+                resume=True,
+                goal_mode=resume_goal_mode,
+            ),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

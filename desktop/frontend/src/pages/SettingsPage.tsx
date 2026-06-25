@@ -37,6 +37,8 @@ export function SettingsPage() {
   });
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [newCustomModel, setNewCustomModel] = useState("");
   const [msg, setMsg] = useState("");
 
   const reload = () =>
@@ -44,6 +46,7 @@ export function SettingsPage() {
       setKeys((s.api_keys as Record<string, KeyStatus>) || {});
       setModel(String(s.default_model || ""));
       setModels((s.models as string[]) || []);
+      setCustomModels((s.custom_models as string[]) || []);
     });
 
   useEffect(() => {
@@ -51,15 +54,19 @@ export function SettingsPage() {
   }, []);
 
   const save = async () => {
-    const body: Record<string, string> = {};
+    const body: Record<string, unknown> = {};
     for (const p of PROVIDERS) {
       const value = inputs[p.id]?.trim();
       if (value) body[p.field] = value;
     }
     if (model) body.default_model = model;
+    body.custom_models = customModels;
 
-    if (!Object.keys(body).length) {
-      setMsg("请至少填写一项 API Key 或选择默认模型");
+    if (
+      !Object.keys(body).some((k) => k !== "custom_models") &&
+      customModels.length === 0
+    ) {
+      setMsg("请至少填写一项 API Key、选择默认模型或管理自定义模型");
       return;
     }
 
@@ -73,10 +80,21 @@ export function SettingsPage() {
     }
   };
 
+  const addCustomModel = () => {
+    const name = newCustomModel.trim();
+    if (!name || customModels.includes(name)) return;
+    setCustomModels((prev) => [...prev, name]);
+    setNewCustomModel("");
+  };
+
+  const removeCustomModel = (name: string) => {
+    setCustomModels((prev) => prev.filter((m) => m !== name));
+  };
+
   return (
     <Page title="API 配置">
       <p className="text-sm text-muted mb-4">
-        配置 LLM 提供商 API Key 与默认模型。留空的 Key 字段不会覆盖已有配置。
+        配置 LLM 提供商 API Key、默认模型与自定义模型。留空的 Key 字段不会覆盖已有配置。
       </p>
       <div className="max-w-lg space-y-4">
         {PROVIDERS.map((p) => {
@@ -113,6 +131,46 @@ export function SettingsPage() {
             ))}
           </select>
         </label>
+
+        <div className="space-y-2">
+          <p className="text-sm font-medium">自定义模型</p>
+          <p className="text-xs text-muted">
+            添加 LiteLLM 兼容的模型 ID（如 openai/my-model），将出现在对话栏模型列表中。
+          </p>
+          <div className="flex gap-2">
+            <input
+              className="input flex-1"
+              placeholder="provider/model-name"
+              value={newCustomModel}
+              onChange={(e) => setNewCustomModel(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addCustomModel();
+                }
+              }}
+            />
+            <button type="button" className="btn" onClick={addCustomModel}>
+              添加
+            </button>
+          </div>
+          {customModels.length > 0 && (
+            <ul className="border border-border rounded-lg divide-y divide-border">
+              {customModels.map((m) => (
+                <li key={m} className="flex items-center justify-between px-3 py-2 text-sm">
+                  <span className="font-mono truncate">{m}</span>
+                  <button
+                    type="button"
+                    className="text-xs text-red-600 hover:underline shrink-0 ml-2"
+                    onClick={() => removeCustomModel(m)}
+                  >
+                    删除
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         <button className="btn" onClick={() => void save()}>
           保存

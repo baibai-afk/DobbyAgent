@@ -75,17 +75,20 @@ async def stream_agent_events(
     goal: str,
     runtime: SessionRuntime,
     resume: bool = False,
+    goal_mode: bool = False,
 ) -> Any:
     queue: asyncio.Queue[AgentEvent | None | dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_event_loop()
 
     def worker() -> None:
+        paused_mid_stream = False
         try:
             with runtime.lock:
                 runtime.running = True
                 for event in runtime.agent.run_stream(goal, memory=runtime.memory, resume=resume):
                     asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
                     if runtime.memory.pending is not None:
+                        paused_mid_stream = True
                         paused = {
                             "type": "paused",
                             "kind": runtime.memory.pending.kind,
@@ -95,6 +98,10 @@ async def stream_agent_events(
                         }
                         asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
                         break
+            if goal_mode and not paused_mid_stream:
+                from agent.desktop.routes_goal import finalize_turn_goal
+
+                finalize_turn_goal(runtime.memory)
             save_session(runtime.memory, force=True)
         except Exception as exc:
             err = AgentEvent(type="error", content=str(exc), metadata={})

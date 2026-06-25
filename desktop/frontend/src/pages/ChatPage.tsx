@@ -134,6 +134,7 @@ export function ChatPage() {
       const sid = localStorage.getItem("orion_session_id");
       if (sid) setSessionId(sid);
       setInput("");
+      setChatMode("auto");
       await reloadGoal();
     } catch (e) {
       setEvents([{ type: "error", content: String(e) }]);
@@ -168,13 +169,16 @@ export function ChatPage() {
   return (
     <div className="flex flex-1 min-h-0 h-full">
       <div className="flex flex-col flex-1 min-w-0 min-h-0">
-        <GoalBar
-          goal={sessionGoal}
-          statusText={goalStatus}
-          sessionId={sessionId}
-          onUpdate={() => void reloadGoal()}
-          goalMode={chatMode === "goal"}
-        />
+        {(busy || sessionGoal) && (
+          <GoalBar
+            goal={sessionGoal}
+            statusText={goalStatus}
+            sessionId={sessionId}
+            onUpdate={() => void reloadGoal()}
+            busy={busy}
+            goalMode={chatMode === "goal"}
+          />
+        )}
 
         {empty && (
           <div className="flex-1 flex flex-col items-center justify-center px-8 overflow-y-auto min-h-0">

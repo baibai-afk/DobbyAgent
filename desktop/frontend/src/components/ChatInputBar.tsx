@@ -11,6 +11,7 @@ import {
 import {
   attachFilesToSession,
   attachToSession,
+  patchSettings,
 } from "../api/client";
 
 import { useChatContext, type ChatMode } from "../context/ChatContext";
@@ -60,6 +61,8 @@ export function ChatInputBar({
   const navigate = useNavigate();
   const [wsOpen, setWsOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customModelInput, setCustomModelInput] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLDivElement>(null);
@@ -107,6 +110,24 @@ export function ChatInputBar({
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const modelOptions = Array.from(new Set([...models, model].filter(Boolean)));
+
+  const applyCustomModel = async (persist: boolean) => {
+    const name = customModelInput.trim();
+    if (!name) return;
+    onModelChange(name);
+    setCustomModelOpen(false);
+    setCustomModelInput("");
+    setModelOpen(false);
+    if (persist) {
+      try {
+        await patchSettings({ add_custom_model: name });
+      } catch {
+        /* use model for this session only */
+      }
+    }
+  };
+
   return (
     <div className="p-4 border-t border-border bg-white">
       <div className="chat-input-shell max-w-4xl mx-auto">
@@ -131,7 +152,7 @@ export function ChatInputBar({
 
         <textarea
           className="chat-textarea"
-          placeholder={chatMode === "goal" ? "描述 Goal，Agent 将持续执行直到完成…" : "输入消息..."}
+          placeholder={chatMode === "goal" ? "描述本次任务目标…" : "输入消息..."}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
@@ -144,7 +165,9 @@ export function ChatInputBar({
 
         <div className="chat-toolbar">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-muted px-1">本条消息模式</span>
+              <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs">
               <button
                 type="button"
                 className={`px-2.5 py-1 rounded-full ${chatMode === "auto" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}
@@ -161,6 +184,7 @@ export function ChatInputBar({
               >
                 Goal
               </button>
+            </div>
             </div>
 
             <div className="relative" ref={wsRef}>
@@ -200,7 +224,7 @@ export function ChatInputBar({
               </button>
               {modelOpen && (
                 <div className="dropdown-menu">
-                  {models.map((m) => (
+                  {modelOptions.map((m) => (
                     <button
                       key={m}
                       type="button"
@@ -208,11 +232,54 @@ export function ChatInputBar({
                       onClick={() => {
                         onModelChange(m);
                         setModelOpen(false);
+                        setCustomModelOpen(false);
                       }}
                     >
                       {m}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="dropdown-item text-emerald-700"
+                    onClick={() => {
+                      setCustomModelOpen(true);
+                      setCustomModelInput(model && !models.includes(model) ? model : "");
+                    }}
+                  >
+                    自定义…
+                  </button>
+                  {customModelOpen && (
+                    <div className="px-3 py-2 border-t border-border space-y-2">
+                      <input
+                        className="input text-sm"
+                        placeholder="provider/model-name"
+                        value={customModelInput}
+                        onChange={(e) => setCustomModelInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void applyCustomModel(false);
+                          }
+                        }}
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          className="btn-sm flex-1"
+                          onClick={() => void applyCustomModel(false)}
+                        >
+                          本次使用
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-sm flex-1"
+                          onClick={() => void applyCustomModel(true)}
+                        >
+                          保存并选用
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

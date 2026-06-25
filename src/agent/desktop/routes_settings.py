@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from agent.branding import APP_NAME
-from agent.config import AVAILABLE_MODELS, get_settings, reset_settings, update_settings
+from agent.config import all_available_models, get_custom_models, get_settings, reset_settings, update_settings
 from agent.desktop import chat as chat_mod
 from agent.desktop.schemas import SettingsPatchRequest
 from agent.prompts.profiles import list_prompt_profiles
@@ -18,7 +18,8 @@ def api_get_settings() -> dict[str, Any]:
     settings = get_settings()
     public = settings.to_public_dict()
     public["app_name"] = APP_NAME
-    public["models"] = AVAILABLE_MODELS
+    public["models"] = all_available_models()
+    public["custom_models"] = get_custom_models()
     public["prompt_profiles"] = [p.name for p in list_prompt_profiles()]
     return public
 
@@ -36,6 +37,12 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         updates["default_model"] = body.default_model
     if body.workspace_root:
         updates["workspace_root"] = body.workspace_root
+    if body.custom_models is not None:
+        updates["custom_models"] = body.custom_models
+    if body.add_custom_model:
+        updates["add_custom_model"] = body.add_custom_model
+    if body.remove_custom_model:
+        updates["remove_custom_model"] = body.remove_custom_model
     if updates:
         try:
             update_settings(updates)

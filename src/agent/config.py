@@ -350,6 +350,32 @@ def _push_recent_workspace(recents: list[str], workspace_path: Path) -> list[str
     return merged[:RECENT_WORKSPACES_MAX]
 
 
+def get_custom_models() -> list[str]:
+    settings = get_settings()
+    stored = load_stored_settings(workspace=settings.resolve_workspace())
+    raw = stored.get("custom_models") or []
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        name = str(item).strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        result.append(name)
+    return result
+
+
+def all_available_models() -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for name in [*AVAILABLE_MODELS, *get_custom_models()]:
+        if name in seen:
+            continue
+        seen.add(name)
+        result.append(name)
+    return result
+
+
 def get_recent_workspaces() -> list[str]:
     settings = get_settings()
     stored = load_stored_settings(workspace=settings.resolve_workspace())
@@ -434,6 +460,31 @@ def update_settings(updates: dict[str, Any]) -> Settings:
 
     if "max_steps" in updates and updates["max_steps"] is not None:
         data["max_steps"] = int(updates["max_steps"])
+
+    if "custom_models" in updates and updates["custom_models"] is not None:
+        seen: set[str] = set()
+        models: list[str] = []
+        for item in updates["custom_models"]:
+            name = str(item).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            models.append(name)
+        data["custom_models"] = models
+
+    if updates.get("add_custom_model"):
+        name = str(updates["add_custom_model"]).strip()
+        if name:
+            existing = list(data.get("custom_models") or get_custom_models())
+            if name not in existing:
+                existing.append(name)
+            data["custom_models"] = existing
+
+    if updates.get("remove_custom_model"):
+        name = str(updates["remove_custom_model"]).strip()
+        if name:
+            existing = [m for m in (data.get("custom_models") or get_custom_models()) if m != name]
+            data["custom_models"] = existing
 
     data["recent_workspaces"] = recents
     workspace = Path(data.get("workspace_root") or current.workspace_root)

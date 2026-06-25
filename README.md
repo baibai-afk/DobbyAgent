@@ -111,6 +111,12 @@ cd desktop && npm run dev
 
 仅启动 Desktop API：`agent desktop serve`（默认 `http://127.0.0.1:8770`）
 
+**Desktop 对话栏：**
+
+- **自动 / Goal**：每条消息发送前选择模式；发送后默认回到「自动」（不写入 localStorage）
+- **Goal（Desktop）**：**单次任务**作用域——同一会话内每条 Goal 消息独立，本次 `run_stream` 结束后自动清除，不跨下一条消息
+- **自定义模型**：在「设置」页维护 `custom_models` 列表；对话栏可从列表选择，或临时输入模型名（可选保存到列表）
+
 **TUI 快捷键：**
 
 - `f2` / `ctrl+shift+m` — 选择模型（弹窗列表；终端中 `ctrl+m` 等同 Enter，不可用）
@@ -125,6 +131,15 @@ cd desktop && npm run dev
 ## Goal 机制
 
 Goal 是会话级「任务导航」：与单次 `finish_task` 不同，Goal 绑定整个对话会话，在 Agent 过早停止时会**自动续跑**，直到调用 `update_goal(status="complete")` 或触发预算/阻塞限制。
+
+> **Desktop vs TUI / CLI**
+>
+> | | Desktop 对话栏 Goal | TUI / CLI `/goal` |
+> |---|---|---|
+> | 作用域 | **单次消息**（`run_stream` 结束即清除） | **整个会话**（跨多条消息） |
+> | 启动方式 | 发送前选「Goal」模式 | `/goal start …` 或 `agent goal start` |
+> | 模式选择 | 每条消息独立，发送后回到「自动」 | 会话内持续有效直至 cancel/complete |
+> | 自动续跑 | 仅在当前这一次 stream 内 | 跨用户消息持续续跑 |
 
 ### Goal vs finish_task
 

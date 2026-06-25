@@ -6,11 +6,12 @@ type GoalBarProps = {
   statusText: string;
   sessionId: string | null;
   onUpdate: () => void;
+  busy: boolean;
   goalMode: boolean;
 };
 
-export function GoalBar({ goal, statusText, sessionId, onUpdate, goalMode }: GoalBarProps) {
-  if (!goalMode && !goal) return null;
+export function GoalBar({ goal, statusText, sessionId, onUpdate, busy, goalMode }: GoalBarProps) {
+  if (!busy && !goal) return null;
 
   const pct = goal?.budget_pct ?? 0;
   const filled = Math.min(10, Math.max(0, Math.round(pct / 10)));

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
@@ -32,24 +32,22 @@ def _sync_runtime(session_id: str, memory: TaskMemory) -> None:
         runtime.memory = memory
 
 
-def prepare_goal_for_chat(memory: TaskMemory, message: str, *, goal_mode: bool) -> str | None:
-    """Start or resume session goal when desktop chat runs in goal mode."""
-    if not goal_mode or not message.strip():
-        return None
-    if not memory.session_id:
-        return None
-
+def _cancel_active_goal(memory: TaskMemory) -> None:
     goal = memory.session_goal
-    if goal is not None and goal.state != GoalState.Complete:
-        if goal.state == GoalState.Paused:
-            return execute_goal_command(memory, GoalCommand(action="resume"))
-        if goal.state in {GoalState.BudgetLimited, GoalState.UsageLimited, GoalState.Blocked}:
-            try:
-                return execute_goal_command(memory, GoalCommand(action="resume"))
-            except GoalTransitionError:
-                return None
+    if goal is None or goal.state == GoalState.Complete:
+        return
+    try:
+        execute_goal_command(memory, GoalCommand(action="cancel"))
+    except GoalTransitionError:
+        memory.session_goal = None
+
+
+def prepare_turn_goal(memory: TaskMemory, message: str) -> str | None:
+    """Start a turn-scoped goal for one desktop chat message."""
+    if not message.strip() or not memory.session_id:
         return None
 
+    _cancel_active_goal(memory)
     try:
         return execute_goal_command(
             memory,
@@ -57,6 +55,18 @@ def prepare_goal_for_chat(memory: TaskMemory, message: str, *, goal_mode: bool) 
         )
     except GoalTransitionError as exc:
         raise ValueError(str(exc)) from exc
+
+
+def finalize_turn_goal(memory: TaskMemory) -> None:
+    """Clear turn-scoped goal after a desktop chat stream completes."""
+    _cancel_active_goal(memory)
+
+
+# Backward-compatible alias
+def prepare_goal_for_chat(memory: TaskMemory, message: str, *, goal_mode: bool) -> str | None:
+    if not goal_mode:
+        return None
+    return prepare_turn_goal(memory, message)
 
 
 @router.get("/{session_id}/goal")

@@ -177,29 +177,90 @@ class TestDesktopApi(unittest.TestCase):
         self.assertEqual(data["goal"]["description"], "fix tests")
 
     def test_chat_stream_goal_mode_starts_goal(self) -> None:
-        from agent.memory import AgentEvent, TaskMemory
+        from agent.memory import AgentEvent
 
-        captured: dict[str, object] = {}
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            instance = mock_loop_cls.return_value
+
+            def fake_stream(goal, memory=None, *, resume=False):
+                yield AgentEvent(type="final", content="done", metadata={})
+
+            instance.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.create_session", return_value="sess-goal"):
+                    with patch("agent.desktop.api.prepare_turn_goal") as mock_prepare:
+                        with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
+                            res = self.client.post(
+                                "/api/chat/stream",
+                                json={"message": "fix CI pipeline", "goal_mode": True},
+                            )
+        self.assertEqual(res.status_code, 200)
+        mock_prepare.assert_called_once()
+        mock_finalize.assert_called_once()
+        self.assertIn("final", res.text)
+
+    def test_chat_stream_goal_mode_not_finalized_on_pause(self) -> None:
+        from agent.memory import AgentEvent, PendingInteraction
+
+        pending = PendingInteraction(
+            kind="approval",
+            tool_call={"name": "bash", "arguments": {"command": "echo hi"}},
+            step=1,
+        )
 
         def fake_stream(goal, memory=None, *, resume=False):
-            captured["goal"] = goal
-            captured["session_goal"] = memory.session_goal if memory else None
-            yield AgentEvent(type="final", content="done", metadata={})
+            assert memory is not None
+            memory.pending = pending
+            yield AgentEvent(type="tool_call", content="bash", metadata={})
 
         with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
             instance = mock_loop_cls.return_value
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
-                with patch("agent.desktop.chat.create_session", return_value="sess-goal"):
-                    with patch("agent.desktop.routes_goal.execute_goal_command") as mock_goal:
-                        mock_goal.return_value = "Goal started"
-                        res = self.client.post(
-                            "/api/chat/stream",
-                            json={"message": "fix CI pipeline", "goal_mode": True},
-                        )
+                with patch("agent.desktop.chat.create_session", return_value="sess-goal-pause"):
+                    with patch("agent.desktop.api.prepare_turn_goal"):
+                        with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
+                            res = self.client.post(
+                                "/api/chat/stream",
+                                json={"message": "run bash", "goal_mode": True},
+                            )
         self.assertEqual(res.status_code, 200)
-        mock_goal.assert_called_once()
-        self.assertIn("final", res.text)
+        self.assertIn("paused", res.text)
+        mock_finalize.assert_not_called()
+
+    def test_prepare_turn_goal_cancels_existing(self) -> None:
+        from agent.desktop.routes_goal import prepare_turn_goal
+        from agent.goal.models import GoalState, SessionGoal
+        from agent.memory import TaskMemory
+
+        memory = TaskMemory(session_id="s1")
+        memory.session_goal = SessionGoal(
+            session_id="s1",
+            description="old goal",
+            state=GoalState.Active,
+        )
+        with patch("agent.desktop.routes_goal.execute_goal_command") as mock_exec:
+            mock_exec.return_value = "Goal started"
+            prepare_turn_goal(memory, "new goal")
+        self.assertEqual(mock_exec.call_count, 2)
+        actions = [call.args[1].action for call in mock_exec.call_args_list]
+        self.assertEqual(actions, ["cancel", "start"])
+
+    def test_finalize_turn_goal_clears_active_goal(self) -> None:
+        from agent.desktop.routes_goal import finalize_turn_goal
+        from agent.goal.models import GoalState, SessionGoal
+        from agent.memory import TaskMemory
+
+        memory = TaskMemory(session_id="s1")
+        memory.session_goal = SessionGoal(
+            session_id="s1",
+            description="task",
+            state=GoalState.Active,
+        )
+        with patch("agent.desktop.routes_goal.execute_goal_command") as mock_exec:
+            finalize_turn_goal(memory)
+        mock_exec.assert_called_once()
+        self.assertEqual(mock_exec.call_args.args[1].action, "cancel")
 
     def test_workspace_preview_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

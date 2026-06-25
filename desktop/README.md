@@ -56,6 +56,12 @@ Requires Python agent installed on the machine; Electron spawns `.venv/Scripts/p
 | 插件 | `/plugins` | `/api/plugins` |
 | 设置 | `/settings` | `/api/settings` |
 
+## Chat modes
+
+- **Auto / Goal** in the input bar applies to the **current message only**; after send, mode resets to Auto.
+- **Goal (Desktop)** is **turn-scoped**: one Goal per message/run within a session; cleared when the stream completes (unlike TUI/CLI session-level `/goal`).
+- **Custom models**: manage in Settings (`custom_models`); pick from the list or enter a model ID inline in chat.
+
 ## Environment
 
 ```env

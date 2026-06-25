@@ -67,6 +67,9 @@ class SettingsPatchRequest(BaseModel):
     deepseek_api_key: str | None = None
     default_model: str | None = None
     workspace_root: str | None = None
+    custom_models: list[str] | None = None
+    add_custom_model: str | None = None
+    remove_custom_model: str | None = None
 
 
 class MemoryExportRequest(BaseModel):
