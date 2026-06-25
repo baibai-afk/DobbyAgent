@@ -1,17 +1,17 @@
 # Orion Agent
 
-A task execution AI Agent that accepts natural language goals, breaks them into subtasks, calls tools, and returns results. Supports multiple LLM providers via LiteLLM with a CLI and OpenCode-style TUI.
+一款任务执行型 AI Agent（智能体），接受自然语言目标，将其拆分为子任务，调用工具并返回结果。通过 LiteLLM 支持多种 LLM 提供商，提供 CLI 与 OpenCode 风格 TUI（终端用户界面）。
 
-## Features
+## 功能特性
 
-- **ReAct agent loop** with tool calling (files, shell, HTTP)
-- **Multi-model support**: OpenAI, Anthropic, DeepSeek, and other OpenAI-compatible APIs
-- **CLI + TUI**: single-run and interactive chat modes
-- **Skills & MCP**: workflow guides and external tool servers
+- **ReAct Agent 循环**：带工具调用（文件、Shell、HTTP）
+- **多模型支持**：OpenAI、Anthropic、DeepSeek 及其他 OpenAI 兼容 API
+- **CLI + TUI**：单次运行与交互式聊天模式
+- **Skills 与 MCP**：工作流指南与外部工具服务器
 
-## Quick Start
+## 快速开始
 
-### 1. Install
+### 1. 安装
 
 **Windows（一键配置）：**
 
@@ -41,7 +41,7 @@ copy .env.example .env
 agent browser install
 ```
 
-### 2. Configure
+### 2. 配置
 
 **方式一：CLI（推荐）**
 
@@ -52,7 +52,7 @@ agent config show
 
 **方式二：`.env` 文件**
 
-Copy `.env.example` to `.env` and set at least one API key:
+将 `.env.example` 复制为 `.env`，并至少设置一个 API Key：
 
 ```bash
 copy .env.example .env
@@ -115,7 +115,7 @@ cd desktop && npm run dev
 
 - **自动 / Goal**：每条消息发送前选择模式；发送后默认回到「自动」（不写入 localStorage）
 - **Goal（Desktop）**：**单次任务**作用域——同一会话内每条 Goal 消息独立，本次 `run_stream` 结束后自动清除，不跨下一条消息
-- **自定义模型**：在「设置」页维护 `custom_models` 列表；对话栏可从列表选择，或临时输入模型名（可选保存到列表）
+- **自定义模型**：在「设置」页配置模型 ID、API Base、API Key（支持 Ollama / OpenRouter 等）；对话栏也可临时添加
 
 **TUI 快捷键：**
 
@@ -130,7 +130,7 @@ cd desktop && npm run dev
 
 ## Goal 机制
 
-Goal 是会话级「任务导航」：与单次 `finish_task` 不同，Goal 绑定整个对话会话，在 Agent 过早停止时会**自动续跑**，直到调用 `update_goal(status="complete")` 或触发预算/阻塞限制。
+Goal（目标）是会话级「任务导航」：与单次 `finish_task` 不同，Goal 绑定整个对话会话，在 Agent 过早停止时会**自动续跑**，直到调用 `update_goal(status="complete")` 或触发预算/阻塞限制。
 
 > **Desktop vs TUI / CLI**
 >
@@ -267,40 +267,40 @@ agent goal start "修复 main 分支 CI" --budget 500k
 - 若删除的是当前会话，关闭列表（`Esc`）或切换到其他对话后才会离开；不会删完立刻新建对话
 - **CLI**：`agent sessions list` 查看 id；`agent sessions delete <id>` 支持 id 前缀匹配；`-y` 跳过确认
 
-## Built-in Tools
+## 内置工具
 
-| Tool | Description |
-|------|-------------|
-| `read_file` | Read a file within the workspace |
-| `write_file` | Write a file within the workspace |
-| `edit_file` | Replace text in a file (small edits) |
-| `list_directory` | List directory contents |
-| `search_files` | Search by glob pattern and optional keyword |
-| `run_command` | Run a whitelisted shell command (Docker sandbox when available) |
-| `run_python` | Execute Python code or a script in the workspace |
-| `http_request` | Send HTTP GET/POST requests |
-| `ask_user` | Ask the user a question and wait for an answer |
-| `list_skills` | List available workflow skills |
-| `load_skill` | Load a skill guide into context |
-| `save_skill` | Save a reusable workflow to `.agent/skills/` |
-| `spawn_subagent` | Delegate a subtask to a specialist subagent |
-| `spawn_subagents` | Delegate multiple subtasks (parallel when safe) |
-| `finish_task` | Mark the task complete with a summary |
-| `update_goal` | Mark session goal complete or record progress |
+| 工具 | 说明 |
+|------|------|
+| `read_file` | 读取工作区内的文件 |
+| `write_file` | 写入工作区内的文件 |
+| `edit_file` | 替换文件中的文本（小范围编辑） |
+| `list_directory` | 列出目录内容 |
+| `search_files` | 按 glob 模式及可选关键词搜索 |
+| `run_command` | 运行白名单内的 Shell 命令（可用时使用 Docker 沙箱） |
+| `run_python` | 在工作区执行 Python 代码或脚本 |
+| `http_request` | 发送 HTTP GET/POST 请求 |
+| `ask_user` | 向用户提问并等待回答 |
+| `list_skills` | 列出可用的工作流 Skill |
+| `load_skill` | 将 Skill 指南加载到上下文 |
+| `save_skill` | 将可复用工作流保存到 `.agent/skills/` |
+| `spawn_subagent` | 将子任务委派给专业化子 Agent |
+| `spawn_subagents` | 委派多个子任务（安全时并行执行） |
+| `finish_task` | 以摘要标记任务完成 |
+| `update_goal` | 标记会话 Goal 完成或记录进度 |
 | `create_schedule` | 注册定时任务（Agent 可在对话中自动创建） |
 | `list_schedules` | 列出已有定时任务 |
 | `remove_schedule` | 删除定时任务（需用户批准） |
 
-## Skills
+## Skills（技能）
 
-Skills are markdown workflow guides (compatible with Cursor `SKILL.md` format).
+Skills 是 Markdown 格式的工作流指南（兼容 Cursor `SKILL.md` 格式）。
 
-**Location:**
+**存放位置：**
 
-- Project: `{WORKSPACE}/.agent/skills/<name>/SKILL.md` (copy from `skills/demo/` in this repo)
-- User: `~/.agent/skills/<name>/SKILL.md`
+- 项目级：`{WORKSPACE}/.agent/skills/<name>/SKILL.md`（可从本仓库 `skills/demo/` 复制）
+- 用户级：`~/.agent/skills/<name>/SKILL.md`
 
-**Create a new skill:**
+**创建新 Skill：**
 
 ```bash
 agent skills init deploy-app --description "Deploy when user asks about deployment"
@@ -308,7 +308,7 @@ agent skills list
 agent skills show deploy-app
 ```
 
-**Example `SKILL.md`:**
+**`SKILL.md` 示例：**
 
 ```markdown
 ---
@@ -322,35 +322,35 @@ description: Deploy the app when user asks about deployment
 3. Deploy
 ```
 
-The agent can call `list_skills` / `load_skill`, or auto-match skills when `SKILLS_AUTO_MATCH=true`.
+Agent 可调用 `list_skills` / `load_skill`，或在 `SKILLS_AUTO_MATCH=true` 时自动匹配 Skill。
 
-## Auto Skill Creation
+## 自动创建 Skill
 
-When the agent solves a non-trivial problem, it can persist the solution as a reusable skill so future sessions do not forget how to handle similar tasks.
+当 Agent 解决了一个非平凡问题时，可将解决方案持久化为可复用 Skill，避免后续会话忘记如何处理类似任务。
 
-**Two ways to create skills:**
+**两种创建方式：**
 
-1. **Agent tool** — during a task, call `save_skill` with `name`, `description`, and markdown `body`.
-2. **Automatic** — after a successful task ends (`final` event), the agent may draft and save a skill when heuristics indicate the work was worth preserving.
+1. **Agent 工具** — 任务执行中调用 `save_skill`，传入 `name`、`description` 及 Markdown 格式 `body`。
+2. **自动创建** — 任务成功结束（`final` 事件）后，若启发式规则表明该工作值得保留，Agent 可能起草并保存 Skill。
 
-**Auto-create triggers (any one):**
+**自动创建触发条件（满足任一即可）：**
 
-- At least 2 tool failures (or failed tool results) and the task still succeeded
-- Session goal was **Blocked**, or auto-resumed at least twice before completion
-- Task completed near the step limit (`max_steps - 1` tool steps)
-- At least `SKILLS_AUTO_CREATE_MIN_STEPS` tool steps (default **8**) **and** at least one tool failure
+- 至少 2 次工具失败（或工具返回失败结果），但任务最终仍成功
+- 会话 Goal 处于 **Blocked** 状态，或完成前至少自动续跑 2 次
+- 任务在步数上限附近完成（`max_steps - 1` 个工具步）
+- 至少 `SKILLS_AUTO_CREATE_MIN_STEPS` 个工具步（默认 **8**）**且**至少一次工具失败
 
-An LLM gate (`should_persist_skill`) runs before writing a file: routine lookups and trivial edits are skipped even when heuristics match.
+写入文件前会运行 LLM 门控（`should_persist_skill`）：即使启发式规则匹配，常规查询和简单编辑也会被跳过。
 
-**Skip auto-create when:**
+**跳过自动创建的情况：**
 
 - `SKILLS_AUTO_CREATE=false`
-- The agent already called `save_skill` in the same session
-- The session ended without a `final` answer (interrupted, blocked, step limit)
-- Heuristics do not match (e.g. a simple 10-step research task with no failures)
-- The LLM gate returns `persist: false`
+- 同一会话中 Agent 已调用过 `save_skill`
+- 会话未产生 `final` 答案即结束（中断、阻塞、步数用尽）
+- 启发式规则不匹配（例如 10 步简单调研且无失败）
+- LLM 门控返回 `persist: false`
 
-**Configuration:**
+**配置：**
 
 ```env
 SKILLS_AUTO_CREATE=true
@@ -358,9 +358,9 @@ SKILLS_AUTO_CREATE_MIN_STEPS=8
 SKILLS_AUTO_CREATE_MIN_TOOLS=4
 ```
 
-`SKILLS_AUTO_CREATE_MIN_TOOLS` is reserved for future use; difficulty is judged by the signals above plus the LLM gate.
+`SKILLS_AUTO_CREATE_MIN_TOOLS` 预留给未来使用；难度判断依赖上述信号及 LLM 门控。
 
-Saved skills live under `.agent/skills/<name>/SKILL.md` and are searchable via `list_skills` (matches name, description, and body text).
+保存的 Skill 位于 `.agent/skills/<name>/SKILL.md`，可通过 `list_skills` 搜索（匹配 name、description 及正文）。
 
 ## Multi-Agent（多智能体协同）
 
@@ -823,9 +823,9 @@ agent schedule run-once <job-id>
 agent schedule daemon
 ```
 
-## Browser & Web
+## 浏览器与 Web
 
-Install optional web dependencies and Chromium:
+安装可选 Web 依赖及 Chromium：
 
 ```bash
 pip install -e ".[web]"
@@ -833,23 +833,23 @@ agent browser install
 agent browser status
 ```
 
-**Tools:**
+**工具：**
 
-| Tool | Description |
-|------|-------------|
+| 工具 | 说明 |
+|------|------|
 | `web_search` | 多后端搜索（Bing / Google / DuckDuckGo，无需 API Key） |
-| `extract_page` | Static HTML article extraction (`trafilatura`) |
-| `browser_navigate` | Open URL in headless Chromium |
-| `browser_screenshot` | Capture page screenshot |
-| `browser_extract` | Extract visible text from current page |
-| `browser_click` / `browser_type` | Interact with page (requires approval) |
-| `browser_close` | Close browser session |
-| `analyze_image` | Vision model Q&A on an image file |
-| `generate_image` | Text-to-image via LiteLLM |
-| `text_to_speech` | LiteLLM TTS or edge-tts fallback |
-| `collaborative_reason` | Proposer + critic multi-model reasoning |
+| `extract_page` | 静态 HTML 文章提取（`trafilatura`） |
+| `browser_navigate` | 在无头 Chromium 中打开 URL |
+| `browser_screenshot` | 截取页面截图 |
+| `browser_extract` | 从当前页面提取可见文本 |
+| `browser_click` / `browser_type` | 与页面交互（需批准） |
+| `browser_close` | 关闭浏览器会话 |
+| `analyze_image` | 视觉模型对图像文件进行问答 |
+| `generate_image` | 通过 LiteLLM 文生图 |
+| `text_to_speech` | LiteLLM TTS 或 edge-tts 回退 |
+| `collaborative_reason` | Proposer + critic 多模型推理 |
 
-**Configuration:**
+**配置：**
 
 ```env
 BROWSER_ENABLED=true
@@ -864,23 +864,23 @@ EDGE_TTS_VOICE=zh-CN-XiaoxiaoNeural
 COLLABORATIVE_CRITIC_MODEL=claude-3-5-sonnet-20241022
 ```
 
-**Scheduled web digest:**
+**定时 Web 摘要：**
 
 ```bash
 agent schedule add "Web Digest" --template web_digest --push ops
 ```
 
-**Security:** `browser_click` and `browser_type` can interact with live websites. Combine with `SCHEDULE_AUTO_APPROVE` only for trusted sites.
+**安全提示：** `browser_click` 和 `browser_type` 可与实时网站交互。仅对可信站点结合 `SCHEDULE_AUTO_APPROVE` 使用。
 
-## Multimodal I/O (CLI/TUI)
+## 多模态 I/O（CLI/TUI）
 
-There is **no Web UI** for chat or file upload. Multimodal input/output is available through the CLI, TUI slash commands, and agent tools.
+**没有**用于聊天或文件上传的 Web UI。多模态输入/输出通过 CLI、TUI 斜杠命令及 Agent 工具提供。
 
-**Attach files to a session (TUI):**
+**向会话附加文件（TUI）：**
 
-Press **F3** to attach files (paste paths in the dialog), or **F4** to list attachments.
+按 **F3** 附加文件（在弹窗中粘贴路径），或 **F4** 列出附件。
 
-**CLI ingest / attach:**
+**CLI 导入 / 附加：**
 
 ```bash
 agent ingest demo.pdf --session <id>
@@ -888,32 +888,32 @@ agent ingest notes.docx --index          # also upsert into RAG when RAG_ENABLED
 agent attach voice.m4a --session <id>
 ```
 
-Files are copied into `.agent/inbox/<session_id>/` and listed in the user goal context when you send a message.
+文件会复制到 `.agent/inbox/<session_id>/`，发送消息时列在用户 Goal 上下文中。
 
-**Optional extras:**
+**可选扩展：**
 
 ```bash
 pip install -e ".[docs]"    # PDF, DOCX, XLSX parsing
 pip install -e ".[media]"   # OCR (pytesseract + Pillow), edge-tts
 ```
 
-**System dependencies:**
+**系统依赖：**
 
-- **ffmpeg** — required for `analyze_video` and audio extraction (install separately; `ffmpeg` must be on `PATH`)
-- **Tesseract** — optional local OCR; without it, `ocr_image` falls back to the vision model
+- **ffmpeg** — `analyze_video` 及音频提取所需（需单独安装；`ffmpeg` 须在 `PATH` 中）
+- **Tesseract** — 可选本地 OCR；无 Tesseract 时 `ocr_image` 回退到视觉模型
 
-**Tools:**
+**工具：**
 
-| Tool | Description |
-|------|-------------|
-| `parse_document` | PDF/DOCX/XLSX/HTML → text |
-| `transcribe_audio` | Speech-to-text (Whisper via LiteLLM) |
-| `ocr_image` | Tesseract or vision OCR |
-| `analyze_video` | Key-frame extraction + vision summary |
-| `export_report` | Structured Markdown report in `.agent/reports/` |
-| `render_diagram` | Mermaid diagram in `.agent/diagrams/` |
+| 工具 | 说明 |
+|------|------|
+| `parse_document` | PDF/DOCX/XLSX/HTML → 文本 |
+| `transcribe_audio` | 语音转文字（通过 LiteLLM 调用 Whisper） |
+| `ocr_image` | Tesseract 或视觉 OCR |
+| `analyze_video` | 关键帧提取 + 视觉摘要 |
+| `export_report` | 在 `.agent/reports/` 生成结构化 Markdown 报告 |
+| `render_diagram` | 在 `.agent/diagrams/` 生成 Mermaid 图表 |
 
-**Auto recall** (optional, default off):
+**自动召回**（可选，默认关闭）：
 
 ```env
 MEMORY_AUTO_RECALL=false   # inject cross-session MEMORY.md excerpts
@@ -921,15 +921,15 @@ RAG_AUTO_RECALL=false      # inject semantic_search excerpts at session start
 MEMORY_RECALL_MAX_CHARS=800
 ```
 
-Remote integrations should use MCP or CLI scripts — not a built-in browser chat UI.
+远程集成应使用 MCP 或 CLI 脚本 — 无内置浏览器聊天 UI。
 
-## MCP Extensions
+## MCP 扩展
 
-Connect external [Model Context Protocol](https://modelcontextprotocol.io) servers to expose more tools.
+连接外部 [Model Context Protocol](https://modelcontextprotocol.io)（MCP，模型上下文协议）服务器以暴露更多工具。
 
-1. Copy `mcp.json.example` to `.agent/mcp.json`
-2. Configure stdio or streamable HTTP servers
-3. Tools appear as `mcp_{server}__{tool_name}`
+1. 将 `mcp.json.example` 复制为 `.agent/mcp.json`
+2. 配置 stdio 或 streamable HTTP 服务器
+3. 工具以 `mcp_{server}__{tool_name}` 形式出现
 
 ```json
 {
@@ -954,65 +954,65 @@ agent mcp list
 agent mcp test filesystem
 ```
 
-MCP tools require user approval by default (`mcp_*`). Set `"require_approval": false` per server for read-only integrations.
+MCP 工具默认需用户批准（`mcp_*`）。只读集成可在各服务器设置 `"require_approval": false`。
 
-## Tool Execution Layer
+## 工具执行层
 
-Optional tools for math, workspace SQLite, spreadsheets, and stricter argument validation. All are feature-flagged; defaults preserve existing behavior except `calculate` / `calculate_stats` (read-only, on by default).
+可选工具，用于数学运算、工作区 SQLite、电子表格及更严格的参数校验。均为功能开关控制；默认行为不变，但 `calculate` / `calculate_stats`（只读，默认开启）除外。
 
-| Capability | Tools | Enable |
-|------------|-------|--------|
-| Math expressions | `calculate`, `calculate_stats` | `MATH_TOOLS_ENABLED=true` (default on) |
-| Workspace SQLite | `query_sqlite`, `execute_sqlite` | `SQLITE_TOOLS_ENABLED=true` |
-| Spreadsheet write | `write_spreadsheet` | always registered; `.xlsx` needs `[docs]` extra |
-| Document read | `parse_document`, `read_file` | `INGEST_ENABLED=true`; PDF/DOCX/XLSX need `pip install -e ".[docs]"` |
-| JSON Schema validation | all tools at execute time | `TOOL_SCHEMA_VALIDATION=true` |
+| 能力 | 工具 | 启用方式 |
+|------|------|----------|
+| 数学表达式 | `calculate`、`calculate_stats` | `MATH_TOOLS_ENABLED=true`（默认开启） |
+| 工作区 SQLite | `query_sqlite`、`execute_sqlite` | `SQLITE_TOOLS_ENABLED=true` |
+| 电子表格写入 | `write_spreadsheet` | 始终注册；`.xlsx` 需 `[docs]` 扩展 |
+| 文档读取 | `parse_document`、`read_file` | `INGEST_ENABLED=true`；PDF/DOCX/XLSX 需 `pip install -e ".[docs]"` |
+| JSON Schema 校验 | 执行时校验所有工具 | `TOOL_SCHEMA_VALIDATION=true` |
 
-**Math** — `calculate` evaluates safe expressions via AST whitelist (no `eval`, no imports). `calculate_stats` returns mean, median, stdev, min, max, sum, count.
+**数学** — `calculate` 通过 AST 白名单求值安全表达式（无 `eval`、无 import）。`calculate_stats` 返回 mean、median、stdev、min、max、sum、count。
 
-**SQLite** — Only `.db` / `.sqlite` files under `WORKSPACE_ROOT`. `query_sqlite` is read-only (`SELECT` / `WITH` / `EXPLAIN`). `execute_sqlite` handles writes and requires approval. Single-statement only; `ATTACH` / `PRAGMA` blocked.
+**SQLite** — 仅 `WORKSPACE_ROOT` 下的 `.db` / `.sqlite` 文件。`query_sqlite` 只读（`SELECT` / `WITH` / `EXPLAIN`）。`execute_sqlite` 处理写入且需批准。仅单条语句；`ATTACH` / `PRAGMA` 被阻止。
 
-**Spreadsheets** — `write_spreadsheet` writes `.csv` (stdlib) or `.xlsx` (`openpyxl` via `[docs]`).
+**电子表格** — `write_spreadsheet` 写入 `.csv`（stdlib）或 `.xlsx`（通过 `[docs]` 的 `openpyxl`）。
 
-**Schema validation** — When `TOOL_SCHEMA_VALIDATION=true`, `ToolRegistry.execute` validates arguments with jsonschema before `tool.run()`. `SCHEMA_TRIM_ENABLED` (default off) trims tool schemas sent to the LLM via `schema_selector`.
+**Schema 校验** — 当 `TOOL_SCHEMA_VALIDATION=true` 时，`ToolRegistry.execute` 在 `tool.run()` 前用 jsonschema 校验参数。`SCHEMA_TRIM_ENABLED`（默认关闭）通过 `schema_selector` 裁剪发给 LLM 的工具 schema。
 
 完整变量见 [环境变量参考 — 工具执行层](#工具执行层)。
 
-## PAOR Execution Loop
+## PAOR 执行循环
 
-Explicit **Plan → Act → Observe → Reflect → (Replan)** cycle on top of the existing ReAct step loop.
+在现有 ReAct 步循环之上，显式实现 **Plan（规划）→ Act（行动）→ Observe（观察）→ Reflect（反思）→（Replan，重规划）** 循环。
 
-| Phase | Behavior | Default |
-|-------|----------|---------|
-| **Plan** | Session-start planner (`run_planning` / DAG) | on when `ENABLE_PLANNING=true` |
-| **Act** | LLM + tool calls per step | always |
-| **Observe** | Heuristic summary of step tool results (no extra LLM) | on when `PAOR_ENABLED=true` |
-| **Reflect** | Step assessment injected into system prompt | off — `REFLECTION_ENABLED=true` |
-| **Replan** | Incremental DAG patch or full replan | off — `REPLAN_ENABLED=true` |
+| 阶段 | 行为 | 默认 |
+|------|------|------|
+| **Plan** | 会话启动规划器（`run_planning` / DAG） | `ENABLE_PLANNING=true` 时开启 |
+| **Act** | 每步 LLM + 工具调用 | 始终开启 |
+| **Observe** | 启发式汇总本步工具结果（无额外 LLM） | `PAOR_ENABLED=true` 时开启 |
+| **Reflect** | 步评估注入 system prompt | 关闭 — `REFLECTION_ENABLED=true` |
+| **Replan** | 增量 DAG 补丁或全量重规划 | 关闭 — `REPLAN_ENABLED=true` |
 
-**Observe** emits `observe` events and stores `last_observation` for the next step. **Reflect** can run on success or failure when enabled. **Replan** skips blocked active nodes and adds alternatives; LLM reflect may request **full replan** (completed nodes preserved).
+**Observe** 发出 `observe` 事件并将 `last_observation` 存储供下一步使用。**Reflect** 启用时可在成功或失败时运行。**Replan** 跳过被阻塞的活跃节点并添加替代方案；LLM reflect 可能请求**全量 replan**（已完成节点保留）。
 
-Goal auto-resume and `MAX_STEPS` are unchanged — PAOR handles plan assessment; Goal handles unfinished session objectives.
+Goal 自动续跑与 `MAX_STEPS` 不变 — PAOR 负责计划评估；Goal 负责未完成的会话目标。
 
-Recommended for dynamic tasks: `PAOR_ENABLED=true`, `DAG_PLANNING_ENABLED=true`, `REFLECTION_ENABLED=true`, `REPLAN_ENABLED=true`.
+动态任务推荐配置：`PAOR_ENABLED=true`、`DAG_PLANNING_ENABLED=true`、`REFLECTION_ENABLED=true`、`REPLAN_ENABLED=true`。
 
 完整变量见 [环境变量参考 — PAOR 执行循环](#paor-执行循环) 与 [推理层](#推理层planning--dag--lessons)。
 
-## Reasoning Layer (CLI/TUI)
+## 推理层（CLI/TUI）
 
-Optional reasoning enhancements (feature-flagged; defaults preserve existing flat planner behavior).
+可选推理增强（功能开关控制；默认保持现有扁平规划器行为）。
 
-**CoT + DAG planning** — set `DAG_PLANNING_ENABLED=true`. The planner returns explicit reasoning plus dependency nodes (`n1` → `n2`). Use `update_plan_node` to mark nodes done; `finish_task` advances the active node.
+**CoT + DAG 规划** — 设置 `DAG_PLANNING_ENABLED=true`。规划器返回显式推理及依赖节点（`n1` → `n2`）。用 `update_plan_node` 标记节点完成；`finish_task` 推进活跃节点。
 
-**Model routing fix** — with `ROUTING_ENABLED=true`, the loop now passes the previous step's tool names into `pick_model`, so heavy tools (e.g. `run_python`) route to `ROUTING_HEAVY_MODEL` on the next step.
+**模型路由修复** — `ROUTING_ENABLED=true` 时，循环将上一步的工具名传入 `pick_model`，重工具（如 `run_python`）在下一步路由到 `ROUTING_HEAVY_MODEL`。
 
-**Reflection** — `REFLECTION_ENABLED=true` injects a short system hint after tool failures; `REFLECTION_LLM_ENABLED=true` uses one LLM call for richer reflection.
+**Reflection（反思）** — `REFLECTION_ENABLED=true` 在工具失败后注入简短 system 提示；`REFLECTION_LLM_ENABLED=true` 使用一次 LLM 调用获得更丰富的反思。
 
-**Failure lessons** — structured `.agent/LESSONS.md` with `read_lessons` / `record_lesson` tools; `LESSONS_AUTO_RECALL=true` injects excerpts at session start.
+**Failure lessons（失败教训）** — 结构化 `.agent/LESSONS.md`，含 `read_lessons` / `record_lesson` 工具；`LESSONS_AUTO_RECALL=true` 在会话开始时注入摘录。
 
-**Lightweight multi-option reasoning** — `reason_alternatives` tool (enable with `REASONING_ALTERNATIVES_ENABLED=true`) generates 2–3 options and critic scores.
+**轻量多方案推理** — `reason_alternatives` 工具（`REASONING_ALTERNATIVES_ENABLED=true` 启用）生成 2–3 个方案并 critic 评分。
 
-**Fact checking** — `fact_check` tool (requires `WEB_SEARCH_ENABLED=true`) verifies claims via web search.
+**Fact checking（事实核查）** — `fact_check` 工具（需 `WEB_SEARCH_ENABLED=true`）通过 Web 搜索验证声明。
 
 完整变量见 [环境变量参考 — 推理层](#推理层planning--dag--lessons) 与 [高级 / 差异化](#高级--差异化)。
 
@@ -1235,22 +1235,22 @@ agent kb ask "结合 memory 和 ops 库，总结部署检查项" --collection op
 
 完整环境变量见 [环境变量参考 — 知识库](#知识库)。
 
-## Advanced / Differentiation
+## 高级 / 差异化
 
-Optional capabilities (all **off by default**). Enable in `.env` or via `agent config set`.
+可选能力（**默认全部关闭**）。在 `.env` 中或通过 `agent config set` 启用。
 
-| Feature | Enable | CLI |
-|---------|--------|-----|
-| Run trace & replay | `TRACE_ENABLED=true` | `agent runs list`, `agent runs show <id>`, `agent runs replay <id>` |
-| Template packs | `TEMPLATES_ENABLED=true` | `agent templates list`, `install`, `apply` |
-| Cross-session memory | `CROSS_MEMORY_ENABLED=true` | `agent memory show`, `agent memory edit` |
-| Model routing | `ROUTING_ENABLED=true` | Fast/heavy models via `ROUTING_FAST_MODEL` / `ROUTING_HEAVY_MODEL`; uses prior-step tool calls |
-| DAG planning | `DAG_PLANNING_ENABLED=true` | CoT + dependency graph; `update_plan_node` tool |
-| Failure lessons | `LESSONS_ENABLED=true` | `.agent/LESSONS.md`; `read_lessons` / `record_lesson` |
-| Semantic search (RAG) | `RAG_ENABLED=true` | `agent index`, then `semantic_search` tool |
+| 功能 | 启用方式 | CLI |
+|------|----------|-----|
+| Run trace & replay | `TRACE_ENABLED=true` | `agent runs list`、`agent runs show <id>`、`agent runs replay <id>` |
+| Template packs | `TEMPLATES_ENABLED=true` | `agent templates list`、`install`、`apply` |
+| Cross-session memory | `CROSS_MEMORY_ENABLED=true` | `agent memory show`、`agent memory edit` |
+| Model routing | `ROUTING_ENABLED=true` | 通过 `ROUTING_FAST_MODEL` / `ROUTING_HEAVY_MODEL` 切换快/慢模型；使用上一步工具调用 |
+| DAG planning | `DAG_PLANNING_ENABLED=true` | CoT + 依赖图；`update_plan_node` 工具 |
+| Failure lessons | `LESSONS_ENABLED=true` | `.agent/LESSONS.md`；`read_lessons` / `record_lesson` |
+| Semantic search (RAG) | `RAG_ENABLED=true` | `agent index`，然后 `semantic_search` 工具 |
 | Knowledge base | `KB_ENABLED=true` | TUI **F9**；`agent kb upload`、`kb_search`；REST `agent kb serve` |
 
-Trace files live under `.agent/runs/<run_id>/`. Template packs go in `.agent/templates/packs/`. Memory is stored in `.agent/MEMORY.md`.
+Trace 文件位于 `.agent/runs/<run_id>/`。Template packs 放在 `.agent/templates/packs/`。Memory 存储在 `.agent/MEMORY.md`。
 
 ## 环境变量参考 (.env)
 
@@ -1552,22 +1552,22 @@ SCHEDULE_TIMEZONE=Asia/Shanghai
 # 另需终端常驻: agent schedule daemon
 ```
 
-## Security
+## 安全
 
-File and shell tools are restricted to `WORKSPACE_ROOT`.
+文件与 Shell 工具限制在 `WORKSPACE_ROOT` 内。
 
-- **Tool approval**: Dangerous tools (`write_file`, `edit_file`, `run_command`, `run_python`) require user approval in TUI or CLI when `REQUIRE_TOOL_APPROVAL=true`.
-- **Command whitelist**: Only commands whose first token is in `COMMAND_WHITELIST` are allowed. `git` is limited to read-only subcommands (`status`, `log`, `diff`, etc.).
-- **Blacklist**: Dangerous shell patterns (e.g. `rm -rf /`) are blocked.
-- **Docker sandbox**: When Docker Desktop is available, `run_command` and `run_python` run inside a container with `--network none` by default.
+- **工具审批**：危险工具（`write_file`、`edit_file`、`run_command`、`run_python`）在 `REQUIRE_TOOL_APPROVAL=true` 时需在 TUI 或 CLI 中获得用户批准。
+- **命令白名单**：仅允许首词在 `COMMAND_WHITELIST` 中的命令。`git` 限制为只读子命令（`status`、`log`、`diff` 等）。
+- **黑名单**：危险 Shell 模式（如 `rm -rf /`）被阻止。
+- **Docker 沙箱**：Docker Desktop 可用时，`run_command` 和 `run_python` 默认在 `--network none` 的容器内运行。
 
 完整变量见 [环境变量参考 — 安全与沙箱](#安全与沙箱)。
 
-For production use, keep Docker enabled and restrict workspace access.
+生产环境请保持 Docker 启用并限制工作区访问。
 
-## Project Structure
+## 项目结构
 
 ```
-src/agent/     # Python agent core and CLI
-skills/        # Example skill templates
+src/agent/     # Python agent 核心与 CLI
+skills/        # 示例 Skill 模板
 ```

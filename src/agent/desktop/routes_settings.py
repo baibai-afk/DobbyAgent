@@ -5,9 +5,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from agent.branding import APP_NAME
-from agent.config import all_available_models, get_custom_models, get_settings, reset_settings, update_settings
+from agent.config import all_available_models, get_settings, reset_settings, update_settings
+from agent.custom_models import public_custom_models, test_model_connectivity
 from agent.desktop import chat as chat_mod
-from agent.desktop.schemas import SettingsPatchRequest
+from agent.desktop.schemas import SettingsPatchRequest, TestModelRequest
 from agent.prompts.profiles import list_prompt_profiles
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -19,7 +20,7 @@ def api_get_settings() -> dict[str, Any]:
     public = settings.to_public_dict()
     public["app_name"] = APP_NAME
     public["models"] = all_available_models()
-    public["custom_models"] = get_custom_models()
+    public["custom_models"] = public_custom_models()
     public["prompt_profiles"] = [p.name for p in list_prompt_profiles()]
     return public
 
@@ -41,6 +42,8 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         updates["custom_models"] = body.custom_models
     if body.add_custom_model:
         updates["add_custom_model"] = body.add_custom_model
+    if body.add_custom_model_entry:
+        updates["add_custom_model_entry"] = body.add_custom_model_entry
     if body.remove_custom_model:
         updates["remove_custom_model"] = body.remove_custom_model
     if updates:
@@ -52,3 +55,14 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
             reset_settings()
             chat_mod._runtimes.clear()
     return api_get_settings()
+
+
+@router.post("/test-model")
+def api_test_model(body: TestModelRequest) -> dict[str, Any]:
+    if not body.model.strip():
+        raise HTTPException(status_code=400, detail="model is required")
+    return test_model_connectivity(
+        body.model,
+        api_base=body.api_base,
+        api_key=body.api_key,
+    )

@@ -1,8 +1,24 @@
 import { useEffect, useState } from "react";
-import { getSettings, patchSettings } from "../api/client";
+import { CustomModelEntry, getSettings, patchSettings, testModel } from "../api/client";
 import { Page } from "./SkillsPage";
 
 type KeyStatus = { configured?: boolean; masked?: string };
+
+type CustomModelDraft = {
+  model: string;
+  label: string;
+  api_base: string;
+  api_key: string;
+};
+
+type ModelTestLine = { model: string; ok: boolean; detail: string };
+
+const EMPTY_DRAFT: CustomModelDraft = {
+  model: "",
+  label: "",
+  api_base: "",
+  api_key: "",
+};
 
 const PROVIDERS = [
   {
@@ -28,6 +44,32 @@ const PROVIDERS = [
   },
 ];
 
+const PRESETS: Array<CustomModelDraft & { title: string }> = [
+  {
+    title: "Ollama 本地",
+    model: "ollama/llama3.2",
+    label: "Ollama Llama3.2",
+    api_base: "http://localhost:11434",
+    api_key: "",
+  },
+  {
+    title: "OpenRouter",
+    model: "openrouter/meta-llama/llama-3.1-8b-instruct:free",
+    label: "OpenRouter Llama",
+    api_base: "https://openrouter.ai/api/v1",
+    api_key: "",
+  },
+];
+
+function toDraft(entry: CustomModelEntry): CustomModelDraft {
+  return {
+    model: entry.model,
+    label: entry.label || "",
+    api_base: entry.api_base || "",
+    api_key: "",
+  };
+}
+
 export function SettingsPage() {
   const [keys, setKeys] = useState<Record<string, KeyStatus>>({});
   const [inputs, setInputs] = useState<Record<string, string>>({
@@ -37,16 +79,18 @@ export function SettingsPage() {
   });
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
-  const [customModels, setCustomModels] = useState<string[]>([]);
-  const [newCustomModel, setNewCustomModel] = useState("");
+  const [customModels, setCustomModels] = useState<CustomModelDraft[]>([]);
+  const [draft, setDraft] = useState<CustomModelDraft>(EMPTY_DRAFT);
   const [msg, setMsg] = useState("");
+  const [testResults, setTestResults] = useState<ModelTestLine[]>([]);
+  const [testing, setTesting] = useState(false);
 
   const reload = () =>
     getSettings().then((s) => {
       setKeys((s.api_keys as Record<string, KeyStatus>) || {});
       setModel(String(s.default_model || ""));
       setModels((s.models as string[]) || []);
-      setCustomModels((s.custom_models as string[]) || []);
+      setCustomModels(((s.custom_models as CustomModelEntry[]) || []).map(toDraft));
     });
 
   useEffect(() => {
@@ -60,7 +104,12 @@ export function SettingsPage() {
       if (value) body[p.field] = value;
     }
     if (model) body.default_model = model;
-    body.custom_models = customModels;
+    body.custom_models = customModels.map((item) => ({
+      model: item.model.trim(),
+      label: item.label.trim(),
+      api_base: item.api_base.trim(),
+      ...(item.api_key.trim() ? { api_key: item.api_key.trim() } : {}),
+    }));
 
     if (
       !Object.keys(body).some((k) => k !== "custom_models") &&
@@ -74,27 +123,77 @@ export function SettingsPage() {
       await patchSettings(body);
       setInputs({ openai: "", anthropic: "", deepseek: "" });
       await reload();
-      setMsg("已保存");
+      setTesting(true);
+      const lines: ModelTestLine[] = [];
+      if (model) {
+        const result = await testModel({ model });
+        lines.push({
+          model,
+          ok: result.ok,
+          detail: result.ok ? result.reply || "OK" : result.error || "连通失败",
+        });
+      }
+      for (const item of customModels) {
+        const result = await testModel({
+          model: item.model,
+          api_base: item.api_base || undefined,
+          api_key: item.api_key || undefined,
+        });
+        lines.push({
+          model: item.label || item.model,
+          ok: result.ok,
+          detail: result.ok ? result.reply || "OK" : result.error || "连通失败",
+        });
+      }
+      setTestResults(lines);
+      const failed = lines.filter((line) => !line.ok);
+      if (failed.length) {
+        setMsg(`已保存，${failed.length} 个模型连通失败`);
+      } else if (lines.length) {
+        setMsg("已保存，模型连通正常");
+      } else {
+        setMsg("已保存");
+      }
     } catch (e) {
       setMsg(String(e));
+    } finally {
+      setTesting(false);
     }
   };
 
   const addCustomModel = () => {
-    const name = newCustomModel.trim();
-    if (!name || customModels.includes(name)) return;
-    setCustomModels((prev) => [...prev, name]);
-    setNewCustomModel("");
+    const modelId = draft.model.trim();
+    if (!modelId) return;
+    const next: CustomModelDraft = {
+      model: modelId,
+      label: draft.label.trim(),
+      api_base: draft.api_base.trim(),
+      api_key: draft.api_key.trim(),
+    };
+    setCustomModels((prev) => {
+      const rest = prev.filter((item) => item.model !== modelId);
+      return [...rest, next];
+    });
+    setDraft(EMPTY_DRAFT);
   };
 
-  const removeCustomModel = (name: string) => {
-    setCustomModels((prev) => prev.filter((m) => m !== name));
+  const removeCustomModel = (modelId: string) => {
+    setCustomModels((prev) => prev.filter((item) => item.model !== modelId));
+  };
+
+  const applyPreset = (preset: (typeof PRESETS)[number]) => {
+    setDraft({
+      model: preset.model,
+      label: preset.label,
+      api_base: preset.api_base,
+      api_key: preset.api_key,
+    });
   };
 
   return (
     <Page title="API 配置">
       <p className="text-sm text-muted mb-4">
-        配置 LLM 提供商 API Key、默认模型与自定义模型。留空的 Key 字段不会覆盖已有配置。
+        配置 LLM 提供商 API Key、默认模型与自定义模型。预设模型只需对应 Key；第三方网关请填写 API Base 与 Key。
       </p>
       <div className="max-w-lg space-y-4">
         {PROVIDERS.map((p) => {
@@ -132,50 +231,98 @@ export function SettingsPage() {
           </select>
         </label>
 
-        <div className="space-y-2">
-          <p className="text-sm font-medium">自定义模型</p>
-          <p className="text-xs text-muted">
-            添加 LiteLLM 兼容的模型 ID（如 openai/my-model），将出现在对话栏模型列表中。
-          </p>
-          <div className="flex gap-2">
+        <div className="space-y-3">
+          <div>
+            <p className="text-sm font-medium">自定义模型</p>
+            <p className="text-xs text-muted mt-1">
+              填写 LiteLLM 模型 ID，并可指定 API 地址与 Key（用于 Ollama、OpenRouter、自建网关等）。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {PRESETS.map((preset) => (
+              <button
+                key={preset.title}
+                type="button"
+                className="text-xs px-2.5 py-1 rounded-full border border-border hover:bg-gray-50"
+                onClick={() => applyPreset(preset)}
+              >
+                {preset.title}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-2 border border-border rounded-lg p-3 bg-gray-50/50">
             <input
-              className="input flex-1"
-              placeholder="provider/model-name"
-              value={newCustomModel}
-              onChange={(e) => setNewCustomModel(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addCustomModel();
-                }
-              }}
+              className="input"
+              placeholder="显示名称（可选）"
+              value={draft.label}
+              onChange={(e) => setDraft((prev) => ({ ...prev, label: e.target.value }))}
+            />
+            <input
+              className="input font-mono text-sm"
+              placeholder="模型 ID，如 ollama/llama3.2 或 openai/gpt-4o"
+              value={draft.model}
+              onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value }))}
+            />
+            <input
+              className="input font-mono text-sm"
+              placeholder="API Base URL（可选，如 http://localhost:11434）"
+              value={draft.api_base}
+              onChange={(e) => setDraft((prev) => ({ ...prev, api_base: e.target.value }))}
+            />
+            <input
+              className="input"
+              type="password"
+              placeholder="API Key（可选；留空则沿用上方提供商 Key 或已保存的 Key）"
+              value={draft.api_key}
+              onChange={(e) => setDraft((prev) => ({ ...prev, api_key: e.target.value }))}
             />
             <button type="button" className="btn" onClick={addCustomModel}>
-              添加
+              添加到列表
             </button>
           </div>
+
           {customModels.length > 0 && (
             <ul className="border border-border rounded-lg divide-y divide-border">
-              {customModels.map((m) => (
-                <li key={m} className="flex items-center justify-between px-3 py-2 text-sm">
-                  <span className="font-mono truncate">{m}</span>
-                  <button
-                    type="button"
-                    className="text-xs text-red-600 hover:underline shrink-0 ml-2"
-                    onClick={() => removeCustomModel(m)}
-                  >
-                    删除
-                  </button>
+              {customModels.map((item) => (
+                <li key={item.model} className="px-3 py-2 text-sm space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{item.label || item.model}</p>
+                      <p className="font-mono text-xs text-muted truncate">{item.model}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-xs text-red-600 hover:underline shrink-0"
+                      onClick={() => removeCustomModel(item.model)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                  {item.api_base && (
+                    <p className="text-xs text-muted truncate">Base: {item.api_base}</p>
+                  )}
                 </li>
               ))}
             </ul>
           )}
         </div>
 
-        <button className="btn" onClick={() => void save()}>
-          保存
+        <button className="btn" onClick={() => void save()} disabled={testing}>
+          {testing ? "测试中…" : "保存"}
         </button>
         {msg && <p className="text-sm text-muted">{msg}</p>}
+        {testResults.length > 0 && (
+          <ul className="text-sm space-y-1 border border-border rounded-lg p-3">
+            {testResults.map((line) => (
+              <li key={line.model} className={line.ok ? "text-emerald-700" : "text-red-700"}>
+                {line.ok ? "✓" : "✗"} {line.model}
+                <span className="text-xs text-muted ml-2">{line.detail}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </Page>
   );

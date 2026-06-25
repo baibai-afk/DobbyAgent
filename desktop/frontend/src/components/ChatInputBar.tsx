@@ -12,6 +12,7 @@ import {
   attachFilesToSession,
   attachToSession,
   patchSettings,
+  type CustomModelEntry,
 } from "../api/client";
 
 import { useChatContext, type ChatMode } from "../context/ChatContext";
@@ -23,6 +24,7 @@ type ChatInputBarProps = {
   busy: boolean;
   model: string;
   models: string[];
+  customModelEntries?: CustomModelEntry[];
   onModelChange: (model: string) => void;
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
@@ -40,6 +42,11 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+function modelLabel(modelId: string, entries: CustomModelEntry[]): string {
+  const entry = entries.find((item) => item.model === modelId);
+  return entry?.label?.trim() || modelId;
+}
+
 export function ChatInputBar({
   value,
   onChange,
@@ -47,6 +54,7 @@ export function ChatInputBar({
   busy,
   model,
   models,
+  customModelEntries = [],
   onModelChange,
   chatMode,
   onChatModeChange,
@@ -63,6 +71,9 @@ export function ChatInputBar({
   const [modelOpen, setModelOpen] = useState(false);
   const [customModelOpen, setCustomModelOpen] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
+  const [customModelLabel, setCustomModelLabel] = useState("");
+  const [customModelBase, setCustomModelBase] = useState("");
+  const [customModelKey, setCustomModelKey] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLDivElement>(null);
@@ -118,10 +129,20 @@ export function ChatInputBar({
     onModelChange(name);
     setCustomModelOpen(false);
     setCustomModelInput("");
+    setCustomModelLabel("");
+    setCustomModelBase("");
+    setCustomModelKey("");
     setModelOpen(false);
     if (persist) {
       try {
-        await patchSettings({ add_custom_model: name });
+        await patchSettings({
+          add_custom_model_entry: {
+            model: name,
+            label: customModelLabel.trim(),
+            api_base: customModelBase.trim(),
+            ...(customModelKey.trim() ? { api_key: customModelKey.trim() } : {}),
+          },
+        });
       } catch {
         /* use model for this session only */
       }
@@ -132,6 +153,26 @@ export function ChatInputBar({
     <div className="p-4 border-t border-border bg-white">
       <div className="chat-input-shell max-w-4xl mx-auto">
         <div className="flex items-center gap-2 px-3 pt-3">
+          <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs shrink-0">
+            <button
+              type="button"
+              className={`px-2.5 py-1 rounded-full ${chatMode === "auto" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}
+              disabled={busy}
+              onClick={() => onChatModeChange("auto")}
+              title="本条消息：自动模式"
+            >
+              自动
+            </button>
+            <button
+              type="button"
+              className={`px-2.5 py-1 rounded-full ${chatMode === "goal" ? "bg-emerald-600 text-white" : "text-gray-600 hover:bg-gray-50"}`}
+              disabled={busy}
+              onClick={() => onChatModeChange("goal")}
+              title="本条消息：Goal 模式"
+            >
+              Goal
+            </button>
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -165,28 +206,6 @@ export function ChatInputBar({
 
         <div className="chat-toolbar">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-[10px] text-muted px-1">本条消息模式</span>
-              <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs">
-              <button
-                type="button"
-                className={`px-2.5 py-1 rounded-full ${chatMode === "auto" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}
-                disabled={busy}
-                onClick={() => onChatModeChange("auto")}
-              >
-                自动
-              </button>
-              <button
-                type="button"
-                className={`px-2.5 py-1 rounded-full ${chatMode === "goal" ? "bg-emerald-600 text-white" : "text-gray-600 hover:bg-gray-50"}`}
-                disabled={busy}
-                onClick={() => onChatModeChange("goal")}
-              >
-                Goal
-              </button>
-            </div>
-            </div>
-
             <div className="relative" ref={wsRef}>
               <button type="button" className="pill-btn" onClick={() => setWsOpen((v) => !v)}>
                 <FolderOpen className="w-3.5 h-3.5" />
@@ -219,7 +238,7 @@ export function ChatInputBar({
             <div className="relative" ref={modelRef}>
               <button type="button" className="pill-btn" onClick={() => setModelOpen((v) => !v)}>
                 <span className="font-medium text-xs opacity-70">Z</span>
-                <span className="max-w-[140px] truncate">{model || "模型"}</span>
+                <span className="max-w-[140px] truncate">{model ? modelLabel(model, customModelEntries) : "模型"}</span>
                 <ChevronDown className="w-3.5 h-3.5 opacity-60" />
               </button>
               {modelOpen && (
@@ -235,7 +254,7 @@ export function ChatInputBar({
                         setCustomModelOpen(false);
                       }}
                     >
-                      {m}
+                      {modelLabel(m, customModelEntries)}
                     </button>
                   ))}
                   <button
@@ -249,18 +268,31 @@ export function ChatInputBar({
                     自定义…
                   </button>
                   {customModelOpen && (
-                    <div className="px-3 py-2 border-t border-border space-y-2">
+                    <div className="px-3 py-2 border-t border-border space-y-2 w-72">
                       <input
                         className="input text-sm"
-                        placeholder="provider/model-name"
+                        placeholder="显示名称（可选）"
+                        value={customModelLabel}
+                        onChange={(e) => setCustomModelLabel(e.target.value)}
+                      />
+                      <input
+                        className="input text-sm font-mono"
+                        placeholder="模型 ID，如 ollama/llama3.2"
                         value={customModelInput}
                         onChange={(e) => setCustomModelInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void applyCustomModel(false);
-                          }
-                        }}
+                      />
+                      <input
+                        className="input text-sm font-mono"
+                        placeholder="API Base（可选）"
+                        value={customModelBase}
+                        onChange={(e) => setCustomModelBase(e.target.value)}
+                      />
+                      <input
+                        className="input text-sm"
+                        type="password"
+                        placeholder="API Key（可选）"
+                        value={customModelKey}
+                        onChange={(e) => setCustomModelKey(e.target.value)}
                       />
                       <div className="flex gap-2">
                         <button

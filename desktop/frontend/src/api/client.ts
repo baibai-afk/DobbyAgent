@@ -31,17 +31,50 @@ export type PausedPayload = {
   question?: string;
 };
 
+export type CustomModelEntry = {
+  model: string;
+  label?: string;
+  api_base?: string;
+  api_key_configured?: boolean;
+  api_key_masked?: string | null;
+};
+
+export type SettingsResponse = Record<string, unknown> & {
+  models?: string[];
+  custom_models?: CustomModelEntry[];
+  default_model?: string;
+  api_keys?: Record<string, { configured?: boolean; masked?: string }>;
+};
+
 export async function getHealth() {
   return request<{ status: string; app: string }>("/api/health");
 }
 
 export async function getSettings() {
-  return request<Record<string, unknown>>("/api/settings");
+  return request<SettingsResponse>("/api/settings");
 }
 
 export async function patchSettings(body: Record<string, unknown>) {
-  return request<Record<string, unknown>>("/api/settings", {
+  return request<SettingsResponse>("/api/settings", {
     method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export type TestModelResult = {
+  ok: boolean;
+  model: string;
+  reply?: string;
+  error?: string;
+};
+
+export async function testModel(body: {
+  model: string;
+  api_base?: string;
+  api_key?: string;
+}) {
+  return request<TestModelResult>("/api/settings/test-model", {
+    method: "POST",
     body: JSON.stringify(body),
   });
 }

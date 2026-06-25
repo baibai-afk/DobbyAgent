@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AgentEvent,
+  CustomModelEntry,
   PausedPayload,
   SessionGoal,
   createSession,
@@ -33,6 +34,7 @@ export function ChatPage() {
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState<PausedPayload | null>(null);
   const [models, setModels] = useState<string[]>([]);
+  const [customModelEntries, setCustomModelEntries] = useState<CustomModelEntry[]>([]);
   const [workspace, setWorkspace] = useState("");
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
   const [attachMsg, setAttachMsg] = useState("");
@@ -42,6 +44,7 @@ export function ChatPage() {
   const reloadSettings = () =>
     getSettings().then((s) => {
       setModels((s.models as string[]) || []);
+      setCustomModelEntries(s.custom_models || []);
       if (!model && s.default_model) setModel(String(s.default_model));
       setWorkspace(String(s.workspace_root || ""));
       setRecentWorkspaces((s.recent_workspaces as string[]) || []);
@@ -213,6 +216,7 @@ export function ChatPage() {
           busy={busy}
           model={model}
           models={models}
+          customModelEntries={customModelEntries}
           onModelChange={setModel}
           chatMode={chatMode}
           onChatModeChange={setChatMode}

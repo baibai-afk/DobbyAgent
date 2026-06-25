@@ -18,6 +18,7 @@ from agent.context import (
     repair_tool_call_messages,
     sanitize_messages_for_llm,
 )
+from agent.custom_models import litellm_extras_for_model
 
 litellm.suppress_debug_info = True
 
@@ -57,6 +58,7 @@ class LLMClient:
             kwargs["tool_choice"] = "auto"
         if "deepseek" in self.model.lower():
             kwargs["drop_params"] = True
+        kwargs.update(litellm_extras_for_model(self.model))
 
         try:
             response = completion(**kwargs)
@@ -106,6 +108,7 @@ class LLMClient:
             kwargs["tool_choice"] = "auto"
         if "deepseek" in self.model.lower():
             kwargs["drop_params"] = True
+        kwargs.update(litellm_extras_for_model(self.model))
 
         try:
             response = completion(**kwargs)
@@ -166,11 +169,13 @@ class LLMClient:
         self,
         messages: list[dict[str, Any]],
     ) -> Iterator[str]:
-        response = completion(
-            model=self.model,
-            messages=messages,
-            stream=True,
-        )
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+        }
+        kwargs.update(litellm_extras_for_model(self.model))
+        response = completion(**kwargs)
         for chunk in response:
             delta = chunk.choices[0].delta
             if delta.content:
@@ -219,11 +224,13 @@ async def astream_text(
     client: LLMClient,
     messages: list[dict[str, Any]],
 ) -> AsyncIterator[str]:
-    response = await litellm.acompletion(
-        model=client.model,
-        messages=messages,
-        stream=True,
-    )
+    kwargs: dict[str, Any] = {
+        "model": client.model,
+        "messages": messages,
+        "stream": True,
+    }
+    kwargs.update(litellm_extras_for_model(client.model))
+    response = await litellm.acompletion(**kwargs)
     async for chunk in response:
         delta = chunk.choices[0].delta
         if delta.content:
