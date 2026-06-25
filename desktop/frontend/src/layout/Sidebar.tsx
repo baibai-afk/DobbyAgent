@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createSession, deleteSession, listSessions } from "../api/client";
+import { deleteSession, listSessions } from "../api/client";
 import { useChatContext } from "../context/ChatContext";
 import { OrionLogo } from "../components/OrionLogo";
 
@@ -41,11 +41,9 @@ export function Sidebar() {
     reload();
   }, [sessionId]);
 
-  const onNewTask = async () => {
-    const row = await createSession("New task");
-    setSessionId(row.session_id);
+  const onNewTask = () => {
+    setSessionId(null);
     navigate("/");
-    reload();
   };
 
   const onDeleteTask = async (id: string, e: React.MouseEvent) => {

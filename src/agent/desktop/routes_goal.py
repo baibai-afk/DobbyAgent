@@ -69,9 +69,21 @@ def prepare_goal_for_chat(memory: TaskMemory, message: str, *, goal_mode: bool) 
     return prepare_turn_goal(memory, message)
 
 
+def _load_session_memory(session_id: str) -> TaskMemory | None:
+    memory = load_session(session_id)
+    if memory is not None:
+        return memory
+    from agent.desktop.chat import get_runtime
+
+    runtime = get_runtime(session_id)
+    if runtime is not None:
+        return runtime.memory
+    return None
+
+
 @router.get("/{session_id}/goal")
 def api_get_goal(session_id: str) -> dict[str, Any]:
-    memory = load_session(session_id)
+    memory = _load_session_memory(session_id)
     if memory is None:
         raise HTTPException(status_code=404, detail="Session not found")
     goal = memory.session_goal
@@ -83,7 +95,7 @@ def api_get_goal(session_id: str) -> dict[str, Any]:
 
 @router.post("/{session_id}/goal")
 def api_goal_action(session_id: str, body: GoalActionRequest) -> dict[str, Any]:
-    memory = load_session(session_id)
+    memory = _load_session_memory(session_id)
     if memory is None:
         raise HTTPException(status_code=404, detail="Session not found")
 

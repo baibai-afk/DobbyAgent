@@ -43,13 +43,16 @@ class TestDesktopApi(unittest.TestCase):
         from agent.memory import AgentEvent
 
         def fake_stream(goal, memory=None, *, resume=False):
+            if memory is not None:
+                memory.messages.append({"role": "user", "content": goal})
+                memory.events.append(AgentEvent(type="final", content="done", metadata={}))
             yield AgentEvent(type="final", content="done", metadata={})
 
         with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
             instance = mock_loop_cls.return_value
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
-                with patch("agent.desktop.chat.create_session", return_value="sess1"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess1"):
                     res = self.client.post(
                         "/api/chat/stream",
                         json={"message": "hello"},
@@ -67,16 +70,18 @@ class TestDesktopApi(unittest.TestCase):
         def fake_stream(goal, memory=None, *, resume=False):
             if not resume:
                 assert memory is not None
+                memory.messages.append({"role": "user", "content": goal})
                 memory.pending = pending
                 yield AgentEvent(type="tool_call", content="bash", metadata={})
             else:
+                memory.events.append(AgentEvent(type="final", content="approved", metadata={}))
                 yield AgentEvent(type="final", content="approved", metadata={})
 
         with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
             instance = mock_loop_cls.return_value
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
-                with patch("agent.desktop.chat.create_session", return_value="sess-approve"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-approve"):
                     stream_res = self.client.post(
                         "/api/chat/stream",
                         json={"message": "run bash"},
@@ -145,8 +150,7 @@ class TestDesktopApi(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             file_path = Path(tmp) / "note.txt"
             file_path.write_text("hello attach", encoding="utf-8")
-            with patch("agent.desktop.routes_sessions.create_session", return_value="sess-attach"):
-                with patch("agent.desktop.routes_sessions.load_session") as mock_load:
+            with patch("agent.desktop.routes_sessions.load_session") as mock_load:
                     from agent.memory import TaskMemory
 
                     memory = TaskMemory(session_id="sess-attach")
@@ -183,11 +187,14 @@ class TestDesktopApi(unittest.TestCase):
             instance = mock_loop_cls.return_value
 
             def fake_stream(goal, memory=None, *, resume=False):
+                if memory is not None:
+                    memory.messages.append({"role": "user", "content": goal})
+                    memory.events.append(AgentEvent(type="final", content="done", metadata={}))
                 yield AgentEvent(type="final", content="done", metadata={})
 
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
-                with patch("agent.desktop.chat.create_session", return_value="sess-goal"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-goal"):
                     with patch("agent.desktop.api.prepare_turn_goal") as mock_prepare:
                         with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
                             res = self.client.post(
@@ -210,6 +217,7 @@ class TestDesktopApi(unittest.TestCase):
 
         def fake_stream(goal, memory=None, *, resume=False):
             assert memory is not None
+            memory.messages.append({"role": "user", "content": goal})
             memory.pending = pending
             yield AgentEvent(type="tool_call", content="bash", metadata={})
 
@@ -217,7 +225,7 @@ class TestDesktopApi(unittest.TestCase):
             instance = mock_loop_cls.return_value
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
-                with patch("agent.desktop.chat.create_session", return_value="sess-goal-pause"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-goal-pause"):
                     with patch("agent.desktop.api.prepare_turn_goal"):
                         with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
                             res = self.client.post(

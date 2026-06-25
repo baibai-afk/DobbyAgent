@@ -133,11 +133,22 @@ export function SkillsPage() {
   );
 }
 
-function Page({ title, children }: { title: string; children: React.ReactNode }) {
+function Page({
+  title,
+  children,
+  actions,
+}: {
+  title: string;
+  children: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
   return (
     <div className="p-6 h-full flex flex-col min-h-0 overflow-hidden">
-      <h2 className="text-xl font-semibold mb-4 shrink-0">{title}</h2>
-      <div className="flex-1 min-h-0 overflow-hidden">{children}</div>
+      <div className="flex items-center justify-between gap-4 mb-4 shrink-0">
+        <h2 className="text-xl font-semibold">{title}</h2>
+        {actions}
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto pb-8">{children}</div>
     </div>
   );
 }

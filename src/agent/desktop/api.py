@@ -52,9 +52,6 @@ def create_app() -> FastAPI:
         if turn_goal_mode:
             try:
                 prepare_turn_goal(runtime.memory, goal)
-                from agent.session_store import save_session
-
-                save_session(runtime.memory, force=True)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -4,7 +4,7 @@ import {
   CustomModelEntry,
   PausedPayload,
   SessionGoal,
-  createSession,
+  createDraftSession,
   getSessionGoal,
   getSettings,
   patchSettings,
@@ -63,6 +63,7 @@ export function ChatPage() {
     } catch {
       setSessionGoal(null);
       setGoalStatus("");
+      setSessionId(null);
     }
   }, [sessionId]);
 
@@ -94,7 +95,7 @@ export function ChatPage() {
 
   const ensureSession = async (): Promise<string> => {
     if (sessionId) return sessionId;
-    const row = await createSession("New task");
+    const row = await createDraftSession("New task");
     setSessionId(row.session_id);
     return row.session_id;
   };
@@ -136,6 +137,7 @@ export function ChatPage() {
       );
       const sid = localStorage.getItem("orion_session_id");
       if (sid) setSessionId(sid);
+      else if (!sessionId) setSessionId(null);
       setInput("");
       setChatMode("auto");
       await reloadGoal();

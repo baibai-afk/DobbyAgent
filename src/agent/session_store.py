@@ -198,7 +198,7 @@ def init_db() -> None:
 
 def create_session(title: str = "New task") -> str:
     init_db()
-    session_id = uuid.uuid4().hex[:12]
+    session_id = new_session_id()
     now = time.time()
     with _db() as conn:
         conn.execute(
@@ -212,11 +212,78 @@ def create_session(title: str = "New task") -> str:
     return session_id
 
 
+def new_session_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def session_has_content(memory: TaskMemory) -> bool:
+    for msg in memory.messages:
+        if msg.get("role") == "user" and str(msg.get("content", "")).strip():
+            return True
+    if memory.events:
+        return True
+    if memory.attachments:
+        return True
+    return False
+
+
+def _session_row_has_content(conn: sqlite3.Connection, session_id: str) -> bool:
+    if conn.execute(
+        "SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", (session_id,)
+    ).fetchone():
+        return True
+    if conn.execute(
+        "SELECT 1 FROM events WHERE session_id = ? LIMIT 1", (session_id,)
+    ).fetchone():
+        return True
+    row = conn.execute(
+        "SELECT attachments_json FROM session_meta WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is not None:
+        raw = row["attachments_json"]
+        if raw and raw not in ("", "[]"):
+            try:
+                attachments = json.loads(raw)
+            except json.JSONDecodeError:
+                attachments = []
+            if attachments:
+                return True
+    return False
+
+
+def purge_empty_sessions() -> int:
+    init_db()
+    removed = 0
+    with _db() as conn:
+        rows = conn.execute("SELECT id FROM sessions").fetchall()
+        for row in rows:
+            session_id = str(row["id"])
+            if _session_row_has_content(conn, session_id):
+                continue
+            conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            removed += 1
+    return removed
+
+
 def list_sessions() -> list[dict[str, Any]]:
     init_db()
+    purge_empty_sessions()
     with _db() as conn:
         rows = conn.execute(
-            "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC"
+            """
+            SELECT s.id, s.title, s.created_at, s.updated_at
+            FROM sessions s
+            WHERE EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)
+               OR EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.id)
+               OR EXISTS (
+                    SELECT 1 FROM session_meta sm
+                    WHERE sm.session_id = s.id
+                      AND sm.attachments_json IS NOT NULL
+                      AND sm.attachments_json NOT IN ('', '[]')
+               )
+            ORDER BY s.updated_at DESC
+            """
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -299,8 +366,16 @@ def load_session(session_id: str) -> TaskMemory | None:
 
 
 def save_session(memory: TaskMemory, *, force: bool = False) -> None:
+    if not session_has_content(memory):
+        if memory.session_id:
+            init_db()
+            with _db() as conn:
+                if not _session_row_has_content(conn, memory.session_id):
+                    conn.execute("DELETE FROM sessions WHERE id = ?", (memory.session_id,))
+        return
+
     if not memory.session_id:
-        memory.session_id = create_session(memory.title or "New task")
+        memory.session_id = new_session_id()
 
     init_db()
     session_id = memory.session_id

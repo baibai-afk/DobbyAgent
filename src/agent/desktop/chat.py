@@ -10,7 +10,7 @@ from agent.interaction import apply_answer, apply_approval
 from agent.loop import AgentLoop, event_to_sse
 from agent.memory import AgentEvent, TaskMemory
 from agent.registry_factory import build_agent_registry
-from agent.session_store import create_session, load_session, save_session
+from agent.session_store import load_session, new_session_id, save_session
 
 
 @dataclass
@@ -28,6 +28,38 @@ _global_lock = threading.Lock()
 def get_runtime(session_id: str) -> SessionRuntime | None:
     with _global_lock:
         return _runtimes.get(session_id)
+
+
+def _build_draft_runtime(
+    *,
+    model: str | None = None,
+    title: str = "New task",
+    prompt_profile: str | None = None,
+) -> SessionRuntime:
+    sid = new_session_id()
+    memory = TaskMemory(session_id=sid, title=title)
+    runtime = SessionRuntime(
+        memory=memory,
+        agent=AgentLoop(model=model, registry=build_agent_registry(memory)),
+    )
+    if model:
+        runtime.agent.llm.model = model
+        runtime.memory.active_model = model
+    if prompt_profile is not None:
+        runtime.memory.prompt_profile = None if prompt_profile in {"", "default"} else prompt_profile
+    return runtime
+
+
+def create_draft_runtime(
+    *,
+    model: str | None = None,
+    title: str = "New task",
+    prompt_profile: str | None = None,
+) -> SessionRuntime:
+    runtime = _build_draft_runtime(model=model, title=title, prompt_profile=prompt_profile)
+    with _global_lock:
+        _runtimes[runtime.memory.session_id] = runtime
+    return runtime
 
 
 def get_or_create_runtime(
@@ -49,13 +81,8 @@ def get_or_create_runtime(
             )
             _runtimes[session_id] = runtime
         else:
-            sid = create_session("New task")
-            memory = TaskMemory(session_id=sid)
-            runtime = SessionRuntime(
-                memory=memory,
-                agent=AgentLoop(model=model, registry=build_agent_registry(memory)),
-            )
-            _runtimes[sid] = runtime
+            runtime = _build_draft_runtime(model=model, prompt_profile=prompt_profile)
+            _runtimes[runtime.memory.session_id] = runtime
 
     if model:
         runtime.agent.llm.model = model

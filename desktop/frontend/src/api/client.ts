@@ -85,11 +85,16 @@ export async function listSessions(limit = 20) {
   );
 }
 
-export async function createSession(title: string) {
-  return request<{ session_id: string; title: string }>("/api/sessions", {
+export async function createDraftSession(title: string) {
+  return request<{ session_id: string; title: string }>("/api/sessions/draft", {
     method: "POST",
     body: JSON.stringify({ title }),
   });
+}
+
+/** @deprecated use createDraftSession; kept for compatibility */
+export async function createSession(title: string) {
+  return createDraftSession(title);
 }
 
 export async function deleteSession(id: string) {
@@ -293,8 +298,6 @@ export async function* streamChat(body: {
     body: JSON.stringify(body),
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
-  const sessionHeader = res.headers.get("X-Session-Id");
-  if (sessionHeader) localStorage.setItem("orion_session_id", sessionHeader);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -322,6 +325,10 @@ export async function* streamChat(body: {
       }
     }
   }
+
+  const sessionHeader = res.headers.get("X-Session-Id");
+  if (sessionHeader) localStorage.setItem("orion_session_id", sessionHeader);
+  else localStorage.removeItem("orion_session_id");
 }
 
 export async function* streamResume(body: {

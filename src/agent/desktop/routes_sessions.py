@@ -6,18 +6,26 @@ from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
-from agent.desktop.chat import remove_runtime
+from agent.desktop.chat import create_draft_runtime, get_runtime, remove_runtime
 from agent.desktop.schemas import SessionAttachRequest, SessionCreateRequest
 from agent.ingest.attach import attach_files
-from agent.session_store import create_session, delete_session, get_session_detail, list_sessions, load_session, save_session
+from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
 
 def _runtime_for_session(session_id: str):
-    from agent.desktop import chat as chat_mod
+    return get_runtime(session_id)
 
-    return chat_mod.get_runtime(session_id)
+
+def _load_memory(session_id: str):
+    memory = load_session(session_id)
+    if memory is not None:
+        return memory
+    runtime = _runtime_for_session(session_id)
+    if runtime is not None:
+        return runtime.memory
+    return None
 
 
 @router.get("")
@@ -26,10 +34,16 @@ def api_list_sessions(limit: int = 50) -> list[dict[str, Any]]:
     return rows[:limit]
 
 
+@router.post("/draft")
+def api_draft_session(body: SessionCreateRequest) -> dict[str, str]:
+    title = body.title[:80] or "New task"
+    runtime = create_draft_runtime(title=title)
+    return {"session_id": runtime.memory.session_id, "title": title}
+
+
 @router.post("")
 def api_create_session(body: SessionCreateRequest) -> dict[str, str]:
-    sid = create_session(body.title[:80] or "New task")
-    return {"session_id": sid, "title": body.title}
+    return api_draft_session(body)
 
 
 @router.get("/{session_id}")
@@ -42,7 +56,7 @@ def api_session_detail(session_id: str) -> dict[str, Any]:
 
 @router.post("/{session_id}/attach")
 def api_attach_paths(session_id: str, body: SessionAttachRequest) -> dict[str, Any]:
-    memory = load_session(session_id)
+    memory = _load_memory(session_id)
     if memory is None:
         raise HTTPException(status_code=404, detail="Session not found")
     if not body.paths:
@@ -63,7 +77,7 @@ def api_attach_paths(session_id: str, body: SessionAttachRequest) -> dict[str, A
 
 @router.post("/{session_id}/attach-files")
 async def api_attach_files(session_id: str, files: list[UploadFile] = File(...)) -> dict[str, Any]:
-    memory = load_session(session_id)
+    memory = _load_memory(session_id)
     if memory is None:
         raise HTTPException(status_code=404, detail="Session not found")
     temp_paths: list[str] = []
@@ -95,7 +109,7 @@ async def api_attach_files(session_id: str, files: list[UploadFile] = File(...))
 
 @router.delete("/{session_id}")
 def api_delete_session(session_id: str) -> dict[str, bool]:
-    if load_session(session_id) is None:
+    if _load_memory(session_id) is None:
         raise HTTPException(status_code=404, detail="Session not found")
     delete_session(session_id)
     remove_runtime(session_id)
