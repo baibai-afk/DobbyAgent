@@ -27,7 +27,8 @@ const CHIPS = [
 ];
 
 export function ChatPage() {
-  const { sessionId, setSessionId, model, setModel, chatMode, setChatMode } = useChatContext();
+  const { sessionId, setSessionId, model, setModel, chatMode, setChatMode, planMode, setPlanMode } =
+    useChatContext();
   const { target, handleAgentEvent, setPolling } = usePreview();
   const [input, setInput] = useState("");
   const [events, setEvents] = useState<AgentEvent[]>([]);
@@ -133,6 +134,7 @@ export function ChatPage() {
           model: model || null,
           prompt_profile: "default",
           goal_mode: chatMode === "goal",
+          plan_mode: planMode,
         })
       );
       const sid = localStorage.getItem("orion_session_id");
@@ -140,6 +142,7 @@ export function ChatPage() {
       else if (!sessionId) setSessionId(null);
       setInput("");
       setChatMode("auto");
+      setPlanMode(false);
       await reloadGoal();
     } catch (e) {
       setEvents([{ type: "error", content: String(e) }]);
@@ -222,6 +225,8 @@ export function ChatPage() {
           onModelChange={setModel}
           chatMode={chatMode}
           onChatModeChange={setChatMode}
+          planMode={planMode}
+          onPlanModeChange={setPlanMode}
           workspace={workspace}
           workspaceLabel={workspaceLabel}
           recentWorkspaces={recentWorkspaces}

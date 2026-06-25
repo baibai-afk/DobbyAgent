@@ -14,9 +14,23 @@ import {
   previewWorkspaceFile,
 } from "../api/client";
 
+
+export type PlanNode = {
+  id: string;
+  task: string;
+  deps?: string[];
+  status?: string;
+};
+
 export type PreviewTarget =
   | { kind: "file"; path: string }
   | { kind: "url"; url: string }
+  | {
+      kind: "plan";
+      reasoning?: string;
+      subtasks?: string[];
+      planNodes?: PlanNode[];
+    }
   | null;
 
 const FILE_TOOLS = new Set(["write_file", "edit_file", "read_file"]);
@@ -36,6 +50,11 @@ type PreviewContextValue = {
   error: string;
   openFile: (path: string) => void;
   openUrl: (url: string) => void;
+  openPlan: (payload: {
+    reasoning?: string;
+    subtasks?: string[];
+    planNodes?: PlanNode[];
+  }) => void;
   close: () => void;
   refresh: () => void;
   handleAgentEvent: (ev: AgentEvent) => void;
@@ -93,8 +112,12 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
     }
     if (target.kind === "file") {
       void loadFile(target.path);
-    } else {
+    } else if (target.kind === "url") {
       void loadUrl(target.url);
+    } else {
+      setLoading(false);
+      setFileData(null);
+      setError("");
     }
   }, [target, refreshKey, loadFile, loadUrl]);
 
@@ -112,6 +135,13 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
   const openUrl = useCallback((url: string) => {
     setTarget({ kind: "url", url: url.trim() });
   }, []);
+
+  const openPlan = useCallback(
+    (payload: { reasoning?: string; subtasks?: string[]; planNodes?: PlanNode[] }) => {
+      setTarget({ kind: "plan", ...payload });
+    },
+    []
+  );
 
   const close = useCallback(() => {
     setTarget(null);
@@ -158,9 +188,24 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
         } else {
           openFile(path);
         }
+        return;
+      }
+
+      if (ev.type === "plan") {
+        const planNodes = Array.isArray(meta.plan_nodes)
+          ? (meta.plan_nodes as PlanNode[])
+          : undefined;
+        const subtasks = Array.isArray(meta.subtasks)
+          ? (meta.subtasks as string[])
+          : undefined;
+        openPlan({
+          reasoning: typeof meta.reasoning === "string" ? meta.reasoning : undefined,
+          subtasks,
+          planNodes,
+        });
       }
     },
-    [openFile, openUrl, refresh]
+    [openFile, openUrl, openPlan, refresh]
   );
 
   return (
@@ -172,6 +217,7 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
         error,
         openFile,
         openUrl,
+        openPlan,
         close,
         refresh,
         handleAgentEvent,

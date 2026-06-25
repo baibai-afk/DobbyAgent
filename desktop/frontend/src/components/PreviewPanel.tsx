@@ -1,5 +1,6 @@
 import { ExternalLink, RefreshCw, X } from "lucide-react";
 import { usePreview } from "../context/PreviewContext";
+import { PlanPreview } from "./PlanPreview";
 import { TextFilePreview } from "./TextFilePreview";
 import { WebPreview } from "./WebPreview";
 
@@ -9,9 +10,11 @@ export function PreviewPanel() {
   if (!target) return null;
 
   const title =
-    target.kind === "file"
-      ? fileData?.filename || target.path
-      : target.url.replace(/^https?:\/\//, "").slice(0, 48);
+    target.kind === "plan"
+      ? "执行计划"
+      : target.kind === "file"
+        ? fileData?.filename || target.path
+        : target.url.replace(/^https?:\/\//, "").slice(0, 48);
 
   const openExternal = () => {
     if (target.kind !== "url") return;
@@ -51,6 +54,13 @@ export function PreviewPanel() {
       </div>
 
       <div className="flex-1 min-h-0 overflow-hidden">
+        {target.kind === "plan" && (
+          <PlanPreview
+            reasoning={target.reasoning}
+            subtasks={target.subtasks}
+            planNodes={target.planNodes}
+          />
+        )}
         {loading && !fileData && target.kind === "file" && (
           <div className="p-4 text-sm text-muted">加载中…</div>
         )}

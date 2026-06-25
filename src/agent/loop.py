@@ -104,6 +104,7 @@ class AgentLoop:
         memory: TaskMemory | None = None,
         *,
         resume: bool = False,
+        plan_mode: bool = False,
     ) -> Iterator[AgentEvent]:
         mem = memory or TaskMemory()
         from agent.memory_system.idle_worker import maybe_run_idle_inference, touch_activity
@@ -111,7 +112,9 @@ class AgentLoop:
         touch_activity()
         run_id = self._begin_trace(mem, goal)
         try:
-            yield from self._stream_with_trace(mem, goal, resume=resume, run_id=run_id)
+            yield from self._stream_with_trace(
+                mem, goal, resume=resume, run_id=run_id, plan_mode=plan_mode
+            )
         finally:
             self._end_trace(run_id, mem)
             if not self.subagent_mode:
@@ -150,8 +153,9 @@ class AgentLoop:
         *,
         resume: bool,
         run_id: str | None,
+        plan_mode: bool = False,
     ) -> Iterator[AgentEvent]:
-        for event in self._run_stream_body(goal, mem, resume=resume):
+        for event in self._run_stream_body(goal, mem, resume=resume, plan_mode=plan_mode):
             if run_id is not None:
                 write_run_event(run_id, event)
             yield event
@@ -179,12 +183,63 @@ class AgentLoop:
         mem.record_event(event)
         yield event
 
+    def _emit_plan_events(
+        self,
+        mem: TaskMemory,
+        goal: str,
+        *,
+        plan_mode: bool = False,
+    ) -> Iterator[AgentEvent]:
+        plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={})
+        mem.record_event(plan_status)
+        yield plan_status
+        settings = get_settings()
+        if settings.dag_planning_enabled:
+            dag_result = run_dag_planning(goal, self.llm)
+            if dag_result is not None:
+                mem.add_dag_plan(
+                    reasoning=dag_result.reasoning,
+                    nodes=dag_result.nodes,
+                )
+                plan_content = "\n".join(
+                    f"{node.id}: {node.task}" for node in dag_result.nodes
+                )
+                event = AgentEvent(
+                    type="plan",
+                    content=plan_content,
+                    metadata={
+                        "subtasks": mem.subtasks,
+                        "plan_nodes": [n.to_dict() for n in dag_result.nodes],
+                        "reasoning": dag_result.reasoning,
+                        "forced": plan_mode,
+                    },
+                )
+                mem.record_event(event)
+                yield event
+                if mem.messages and mem.messages[0].get("role") == "system":
+                    _refresh_system_prompt(mem, self.registry, goal=goal)
+        else:
+            subtasks = run_planning(goal, self.llm)
+            if subtasks:
+                mem.add_plan(subtasks)
+                plan_content = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(subtasks))
+                event = AgentEvent(
+                    type="plan",
+                    content=plan_content,
+                    metadata={"subtasks": subtasks, "forced": plan_mode},
+                )
+                mem.record_event(event)
+                yield event
+                if mem.messages and mem.messages[0].get("role") == "system":
+                    _refresh_system_prompt(mem, self.registry, subtasks, goal=goal)
+
     def _run_stream_body(
         self,
         goal: str,
         mem: TaskMemory,
         *,
         resume: bool,
+        plan_mode: bool = False,
     ) -> Iterator[AgentEvent]:
         mem.approval_callback = self.approval_callback
         mem.ask_user_callback = self.ask_user_callback
@@ -246,48 +301,9 @@ class AgentLoop:
                         yield from self._emit_interrupted(mem, 0)
                         return
 
-                if is_new_session and should_plan(goal):
-                    plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={})
-                    mem.record_event(plan_status)
-                    yield plan_status
-                    settings = get_settings()
-                    if settings.dag_planning_enabled:
-                        dag_result = run_dag_planning(goal, self.llm)
-                        if dag_result is not None:
-                            mem.add_dag_plan(
-                                reasoning=dag_result.reasoning,
-                                nodes=dag_result.nodes,
-                            )
-                            plan_content = "\n".join(
-                                f"{node.id}: {node.task}" for node in dag_result.nodes
-                            )
-                            event = AgentEvent(
-                                type="plan",
-                                content=plan_content,
-                                metadata={
-                                    "subtasks": mem.subtasks,
-                                    "plan_nodes": [n.to_dict() for n in dag_result.nodes],
-                                    "reasoning": dag_result.reasoning,
-                                },
-                            )
-                            mem.record_event(event)
-                            yield event
-                            if mem.messages and mem.messages[0].get("role") == "system":
-                                _refresh_system_prompt(mem, self.registry, goal=goal)
-                    else:
-                        subtasks = run_planning(goal, self.llm)
-                        if subtasks:
-                            mem.add_plan(subtasks)
-                            plan_content = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(subtasks))
-                            event = AgentEvent(
-                                type="plan",
-                                content=plan_content,
-                                metadata={"subtasks": subtasks},
-                            )
-                            mem.record_event(event)
-                            yield event
-                            if mem.messages and mem.messages[0].get("role") == "system":
-                                _refresh_system_prompt(mem, self.registry, subtasks, goal=goal)
+                wants_plan = plan_mode or (is_new_session and should_plan(goal))
+                if wants_plan:
+                    yield from self._emit_plan_events(mem, goal, plan_mode=plan_mode)
                     if _is_cancelled(mem):
                         yield from self._emit_interrupted(mem, 0)
                         return

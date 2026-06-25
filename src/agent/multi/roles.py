@@ -113,6 +113,28 @@ ROLE_DESCRIPTIONS = {
     "ops": "Operations: run commands, configure schedules, deploy or maintain workspace infrastructure.",
 }
 
+ROLE_DISPLAY_NAMES = {
+    "explorer": "探索者",
+    "coder": "编码者",
+    "reviewer": "审查者",
+    "planner": "规划者",
+    "general": "通用 Agent",
+    "retriever": "检索者",
+    "validator": "验证者",
+    "creative": "创意者",
+    "ops": "运维者",
+}
+
+
+def role_display_name(role: str) -> str:
+    normalized = normalize_role(role)
+    return ROLE_DISPLAY_NAMES.get(normalized, normalized)
+
+
+def role_description(role: str) -> str:
+    normalized = normalize_role(role)
+    return ROLE_DESCRIPTIONS.get(normalized, ROLE_DESCRIPTIONS["general"])
+
 
 def normalize_role(role: str) -> str:
     normalized = role.strip().lower()

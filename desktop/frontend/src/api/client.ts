@@ -320,6 +320,7 @@ export async function* streamChat(body: {
   prompt_profile?: string | null;
   resume?: boolean;
   goal_mode?: boolean;
+  plan_mode?: boolean;
 }): AsyncGenerator<{ event: string; data: unknown }> {
   const res = await fetch(`${apiBase()}/api/chat/stream`, {
     method: "POST",

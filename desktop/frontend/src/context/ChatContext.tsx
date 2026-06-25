@@ -9,6 +9,8 @@ type ChatContextValue = {
   setModel: (m: string) => void;
   chatMode: ChatMode;
   setChatMode: (mode: ChatMode) => void;
+  planMode: boolean;
+  setPlanMode: (enabled: boolean) => void;
 };
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -19,6 +21,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   );
   const [model, setModel] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
+  const [planMode, setPlanMode] = useState(false);
 
   const setSessionId = (id: string | null) => {
     setSessionIdState(id);
@@ -27,7 +30,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <ChatContext.Provider value={{ sessionId, setSessionId, model, setModel, chatMode, setChatMode }}>
+    <ChatContext.Provider
+      value={{
+        sessionId,
+        setSessionId,
+        model,
+        setModel,
+        chatMode,
+        setChatMode,
+        planMode,
+        setPlanMode,
+      }}
+    >
       {children}
     </ChatContext.Provider>
   );

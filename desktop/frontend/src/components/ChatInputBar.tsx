@@ -28,6 +28,8 @@ type ChatInputBarProps = {
   onModelChange: (model: string) => void;
   chatMode: ChatMode;
   onChatModeChange: (mode: ChatMode) => void;
+  planMode: boolean;
+  onPlanModeChange: (enabled: boolean) => void;
   workspace: string;
   workspaceLabel: string;
   recentWorkspaces: string[];
@@ -58,6 +60,8 @@ export function ChatInputBar({
   onModelChange,
   chatMode,
   onChatModeChange,
+  planMode,
+  onPlanModeChange,
   workspace,
   workspaceLabel,
   recentWorkspaces,
@@ -173,6 +177,19 @@ export function ChatInputBar({
               Goal
             </button>
           </div>
+          <button
+            type="button"
+            className={`px-2.5 py-1 rounded-full text-xs border shrink-0 ${
+              planMode
+                ? "bg-violet-600 text-white border-violet-600"
+                : "border-border bg-white text-gray-600 hover:bg-gray-50"
+            }`}
+            disabled={busy}
+            onClick={() => onPlanModeChange(!planMode)}
+            title="本条消息：Plan 模式（生成计划并在右侧预览）"
+          >
+            Plan
+          </button>
           <button
             type="button"
             className="icon-btn"

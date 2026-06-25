@@ -12,6 +12,7 @@ class ChatStreamRequest(BaseModel):
     prompt_profile: str | None = None
     resume: bool = False
     goal_mode: bool = False
+    plan_mode: bool = False
 
 
 class ChatResumeRequest(BaseModel):

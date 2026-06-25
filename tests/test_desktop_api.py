@@ -63,10 +63,31 @@ class TestDesktopApi(unittest.TestCase):
         res = self.client.post("/api/chat/stream", json={"message": "  "})
         self.assertEqual(res.status_code, 400)
 
+    def test_chat_stream_plan_mode_flag(self) -> None:
+        captured: dict[str, bool] = {}
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+            captured["plan_mode"] = plan_mode
+            if memory is not None:
+                memory.messages.append({"role": "user", "content": goal})
+            yield AgentEvent(type="final", content="done", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            instance = mock_loop_cls.return_value
+            instance.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-plan"):
+                    res = self.client.post(
+                        "/api/chat/stream",
+                        json={"message": "hello", "plan_mode": True},
+                    )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(captured.get("plan_mode"))
+
     def test_chat_stream_mock(self) -> None:
         from agent.memory import AgentEvent
 
-        def fake_stream(goal, memory=None, *, resume=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
             if memory is not None:
                 memory.messages.append({"role": "user", "content": goal})
                 memory.events.append(AgentEvent(type="final", content="done", metadata={}))
@@ -91,7 +112,7 @@ class TestDesktopApi(unittest.TestCase):
             step=1,
         )
 
-        def fake_stream(goal, memory=None, *, resume=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
             if not resume:
                 assert memory is not None
                 memory.messages.append({"role": "user", "content": goal})
@@ -210,7 +231,7 @@ class TestDesktopApi(unittest.TestCase):
         with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
             instance = mock_loop_cls.return_value
 
-            def fake_stream(goal, memory=None, *, resume=False):
+            def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
                 if memory is not None:
                     memory.messages.append({"role": "user", "content": goal})
                     memory.events.append(AgentEvent(type="final", content="done", metadata={}))
@@ -239,7 +260,7 @@ class TestDesktopApi(unittest.TestCase):
             step=1,
         )
 
-        def fake_stream(goal, memory=None, *, resume=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
             assert memory is not None
             memory.messages.append({"role": "user", "content": goal})
             memory.pending = pending

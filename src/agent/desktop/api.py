@@ -49,6 +49,7 @@ def create_app() -> FastAPI:
 
         goal = body.message.strip() or "continue"
         turn_goal_mode = bool(body.goal_mode and goal != "continue")
+        turn_plan_mode = bool(body.plan_mode and goal != "continue")
         if turn_goal_mode:
             try:
                 prepare_turn_goal(runtime.memory, goal)
@@ -61,6 +62,7 @@ def create_app() -> FastAPI:
                 runtime=runtime,
                 resume=body.resume,
                 goal_mode=turn_goal_mode,
+                plan_mode=turn_plan_mode,
             ),
             media_type="text/event-stream",
             headers={

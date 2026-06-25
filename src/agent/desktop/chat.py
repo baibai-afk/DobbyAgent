@@ -103,6 +103,7 @@ async def stream_agent_events(
     runtime: SessionRuntime,
     resume: bool = False,
     goal_mode: bool = False,
+    plan_mode: bool = False,
 ) -> Any:
     queue: asyncio.Queue[AgentEvent | None | dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_event_loop()
@@ -112,7 +113,15 @@ async def stream_agent_events(
         try:
             with runtime.lock:
                 runtime.running = True
-                for event in runtime.agent.run_stream(goal, memory=runtime.memory, resume=resume):
+                runtime.memory.subagent_event_sink = lambda ev: asyncio.run_coroutine_threadsafe(
+                    queue.put(ev), loop
+                ).result()
+                for event in runtime.agent.run_stream(
+                    goal,
+                    memory=runtime.memory,
+                    resume=resume,
+                    plan_mode=plan_mode,
+                ):
                     asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
                     if runtime.memory.pending is not None:
                         paused_mid_stream = True
@@ -134,6 +143,7 @@ async def stream_agent_events(
             err = AgentEvent(type="error", content=str(exc), metadata={})
             asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
         finally:
+            runtime.memory.subagent_event_sink = None
             runtime.running = False
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 

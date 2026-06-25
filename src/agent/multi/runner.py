@@ -8,7 +8,12 @@ from dataclasses import dataclass, field
 from agent.config import get_settings
 from agent.memory import AgentEvent, TaskMemory
 from agent.multi.bus import AgentMessageBus
-from agent.multi.roles import build_role_system_prompt, normalize_role
+from agent.multi.roles import (
+    build_role_system_prompt,
+    normalize_role,
+    role_description,
+    role_display_name,
+)
 from agent.registry_factory import build_subagent_registry
 from agent.tool_runner import ApprovalCallback
 
@@ -54,15 +59,33 @@ def _emit_parent_event(parent: TaskMemory, event: AgentEvent) -> None:
         sink(event)
 
 
+def _subagent_metadata(role: str, **extra: object) -> dict[str, object]:
+    normalized = normalize_role(role)
+    meta: dict[str, object] = {
+        "role": normalized,
+        "display_name": role_display_name(normalized),
+        "role_description": role_description(normalized),
+    }
+    meta.update(extra)
+    return meta
+
+
+def _record_subagent_event(
+    parent: TaskMemory,
+    buffer: SubagentRunBuffer,
+    event: AgentEvent,
+) -> None:
+    buffer.events.append(event)
+    if parent.subagent_event_sink is not None:
+        _emit_parent_event(parent, event)
+
+
 def merge_subagent_buffers(parent: TaskMemory, buffers: list[SubagentRunBuffer]) -> None:
     for buffer in buffers:
         if not buffer.events:
             continue
-        parent.record_events(buffer.events)
-        sink = parent.subagent_event_sink
-        if sink is not None:
-            for event in buffer.events:
-                sink(event)
+        if parent.subagent_event_sink is None:
+            parent.record_events(buffer.events)
 
 
 def _ensure_message_bus(parent: TaskMemory) -> AgentMessageBus:
@@ -105,6 +128,7 @@ def _maybe_auto_arbitrate(parent: TaskMemory, results: list[SubagentResult]) -> 
 
 
 def _child_event_sink(
+    parent: TaskMemory,
     buffer: SubagentRunBuffer,
     role: str,
     depth: int,
@@ -112,18 +136,17 @@ def _child_event_sink(
     def sink(child_event: AgentEvent) -> None:
         if child_event.type not in {"thought", "tool_call", "tool_result", "final", "error"}:
             return
-        buffer.events.append(
-            AgentEvent(
-                type="subagent_step",
-                content=child_event.content,
-                metadata={
-                    "role": role,
-                    "depth": depth,
-                    "sub_type": child_event.type,
-                    **child_event.metadata,
-                },
-            )
+        wrapped = AgentEvent(
+            type="subagent_step",
+            content=child_event.content,
+            metadata={
+                "role": role,
+                "depth": depth,
+                "sub_type": child_event.type,
+                **child_event.metadata,
+            },
         )
+        _record_subagent_event(parent, buffer, wrapped)
 
     return sink
 
@@ -145,13 +168,12 @@ def _execute_coder_cli_subagent(
 
     available, detail = is_coder_cli_available()
     if not available:
-        buffer.events.append(
-            AgentEvent(
-                type="subagent_done",
-                content=detail,
-                metadata={"role": role, "depth": depth, "success": False},
-            )
+        done_event = AgentEvent(
+            type="subagent_done",
+            content=detail,
+            metadata=_subagent_metadata(role, depth=depth, success=False),
         )
+        _record_subagent_event(parent_memory, buffer, done_event)
         return (
             SubagentResult(
                 role=role,
@@ -189,19 +211,18 @@ def _execute_coder_cli_subagent(
         )
         sub_mem.trace_run_id = child_trace_id
 
-    buffer.events.append(
-        AgentEvent(
-            type="subagent_start",
-            content=task,
-            metadata={
-                "role": role,
-                "depth": depth,
-                "model": model or parent_memory.active_model,
-                "run_id": child_trace_id or effective_run_id,
-                "engine": "coder_cli",
-            },
-        )
+    start_event = AgentEvent(
+        type="subagent_start",
+        content=task,
+        metadata=_subagent_metadata(
+            role,
+            depth=depth,
+            model=model or parent_memory.active_model,
+            run_id=child_trace_id or effective_run_id,
+            engine="coder_cli",
+        ),
     )
+    _record_subagent_event(parent_memory, buffer, start_event)
 
     success, raw_output, exit_code = run_coder_cli(
         task=task,
@@ -228,20 +249,19 @@ def _execute_coder_cli_subagent(
         handoff=handoff,
     )
 
-    buffer.events.append(
-        AgentEvent(
-            type="subagent_done",
-            content=summary[:200],
-            metadata={
-                "role": role,
-                "depth": depth,
-                "success": ok,
-                "run_id": child_trace_id or effective_run_id,
-                "exit_code": exit_code,
-                "engine": "coder_cli",
-            },
-        )
+    done_event = AgentEvent(
+        type="subagent_done",
+        content=summary[:200],
+        metadata=_subagent_metadata(
+            role,
+            depth=depth,
+            success=ok,
+            run_id=child_trace_id or effective_run_id,
+            exit_code=exit_code,
+            engine="coder_cli",
+        ),
     )
+    _record_subagent_event(parent_memory, buffer, done_event)
     return result, buffer, sub_mem
 
 
@@ -266,13 +286,12 @@ def _execute_subagent(
             f"Subagent nesting limit reached (max depth {settings.subagent_max_depth}). "
             "Complete this work directly without spawning."
         )
-        buffer.events.append(
-            AgentEvent(
-                type="subagent_done",
-                content=error,
-                metadata={"role": role, "depth": depth, "success": False},
-            )
+        done_event = AgentEvent(
+            type="subagent_done",
+            content=error,
+            metadata=_subagent_metadata(role, depth=depth, success=False),
         )
+        _record_subagent_event(parent_memory, buffer, done_event)
         return (
             SubagentResult(role=role, task=task, success=False, summary="", error=error, buffer=buffer),
             buffer,
@@ -336,21 +355,20 @@ def _execute_subagent(
         )
         sub_mem.trace_run_id = child_trace_id
 
-    buffer.events.append(
-        AgentEvent(
-            type="subagent_start",
-            content=task,
-            metadata={
-                "role": role,
-                "depth": depth,
-                "model": model or parent_memory.active_model,
-                "run_id": effective_run_id,
-                "agent_id": agent_id,
-            },
-        )
+    start_event = AgentEvent(
+        type="subagent_start",
+        content=task,
+        metadata=_subagent_metadata(
+            role,
+            depth=depth,
+            model=model or parent_memory.active_model,
+            run_id=child_trace_id or effective_run_id,
+            agent_id=agent_id,
+        ),
     )
+    _record_subagent_event(parent_memory, buffer, start_event)
 
-    child_sink = _child_event_sink(buffer, role, depth)
+    child_sink = _child_event_sink(parent_memory, buffer, role, depth)
     from agent.loop import AgentLoop
 
     loop = AgentLoop(
@@ -375,13 +393,12 @@ def _execute_subagent(
             buffer=buffer,
             run_id=effective_run_id,
         )
-        buffer.events.append(
-            AgentEvent(
-                type="subagent_done",
-                content=result.error or "Subagent failed",
-                metadata={"role": role, "depth": depth, "success": False},
-            )
+        done_event = AgentEvent(
+            type="subagent_done",
+            content=result.error or "Subagent failed",
+            metadata=_subagent_metadata(role, depth=depth, success=False),
         )
+        _record_subagent_event(parent_memory, buffer, done_event)
         return result, buffer, sub_mem
 
     if sub_mem.pending is not None:
@@ -408,18 +425,17 @@ def _execute_subagent(
         handoff=handoff,
     )
 
-    buffer.events.append(
-        AgentEvent(
-            type="subagent_done",
-            content=summary[:200],
-            metadata={
-                "role": role,
-                "depth": depth,
-                "success": success,
-                "run_id": child_trace_id or effective_run_id,
-            },
-        )
+    done_event = AgentEvent(
+        type="subagent_done",
+        content=summary[:200],
+        metadata=_subagent_metadata(
+            role,
+            depth=depth,
+            success=success,
+            run_id=child_trace_id or effective_run_id,
+        ),
     )
+    _record_subagent_event(parent_memory, buffer, done_event)
     return result, buffer, sub_mem
 
 

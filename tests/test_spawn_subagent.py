@@ -137,6 +137,30 @@ class TestSpawnSubagent(unittest.TestCase):
         self.assertIn("--- Handoff (JSON) ---", output)
         self.assertIn("tests/test_x.py", output)
 
+    @patch("agent.loop.AgentLoop")
+    def test_subagent_sink_no_duplicate_events(self, mock_loop_cls):
+        def fake_stream(goal, mem, resume=False):
+            event = AgentEvent(type="final", content="Done")
+            mem.record_event(event)
+            yield event
+
+        mock_loop = MagicMock()
+        mock_loop.run_subagent_stream.side_effect = fake_stream
+        mock_loop_cls.return_value = mock_loop
+
+        parent = TaskMemory()
+        sink_events: list[AgentEvent] = []
+        parent.subagent_event_sink = sink_events.append
+
+        run_subagent(task="Search", role="explorer", parent_memory=parent)
+
+        start_events = [e for e in parent.events if e.type == "subagent_start"]
+        done_events = [e for e in parent.events if e.type == "subagent_done"]
+        self.assertEqual(len(start_events), 1)
+        self.assertEqual(len(done_events), 1)
+        sink_lifecycle = [e for e in sink_events if e.type in {"subagent_start", "subagent_done"}]
+        self.assertEqual(len(sink_lifecycle), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
