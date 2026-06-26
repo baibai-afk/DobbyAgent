@@ -11,6 +11,26 @@ type PlanPreviewProps = {
   planNodes?: PlanNode[];
 };
 
+function nodeStatusClass(status?: string): string {
+  if (status === "done" || status === "skipped") {
+    return "border-emerald-200 bg-emerald-50/80";
+  }
+  if (status === "active") {
+    return "border-violet-300 bg-violet-50 ring-1 ring-violet-200";
+  }
+  return "border-border bg-gray-50/80";
+}
+
+function nodeBadgeClass(status?: string): string {
+  if (status === "done" || status === "skipped") {
+    return "bg-emerald-600";
+  }
+  if (status === "active") {
+    return "bg-violet-600";
+  }
+  return "bg-gray-400";
+}
+
 export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps) {
   const nodes: PlanNode[] = planNodes?.length
     ? planNodes
@@ -18,7 +38,7 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
         id: String(i + 1),
         task,
         deps: [] as string[],
-        status: "pending",
+        status: i === 0 ? "active" : "pending",
       }));
 
   return (
@@ -36,11 +56,13 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
           {nodes.map((node, index) => (
             <li
               key={node.id || index}
-              className="rounded-lg border border-border bg-gray-50/80 p-3"
+              className={`rounded-lg border p-3 ${nodeStatusClass(node.status)}`}
             >
               <div className="flex items-start gap-2">
-                <span className="shrink-0 w-6 h-6 rounded-full bg-violet-600 text-white text-xs flex items-center justify-center font-medium">
-                  {index + 1}
+                <span
+                  className={`shrink-0 w-6 h-6 rounded-full text-white text-xs flex items-center justify-center font-medium ${nodeBadgeClass(node.status)}`}
+                >
+                  {node.status === "done" ? "✓" : index + 1}
                 </span>
                 <div className="min-w-0 flex-1">
                   {node.id && planNodes?.length ? (
@@ -53,7 +75,13 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
                     </div>
                   )}
                   {node.status && node.status !== "pending" && (
-                    <div className="text-[11px] text-emerald-600 mt-1">{node.status}</div>
+                    <div
+                      className={`text-[11px] mt-1 ${
+                        node.status === "active" ? "text-violet-700 font-medium" : "text-emerald-600"
+                      }`}
+                    >
+                      {node.status === "active" ? "进行中" : node.status}
+                    </div>
                   )}
                 </div>
               </div>

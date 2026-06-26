@@ -177,19 +177,66 @@ def mark_node_done(nodes: list[PlanNode], node_id: str) -> bool:
     return True
 
 
-def plan_prompt_section(result: PlanResult | None, nodes: list[PlanNode]) -> str:
+def plan_prompt_section(
+    result: PlanResult | None,
+    nodes: list[PlanNode],
+    *,
+    total_steps: int = 0,
+) -> str:
     if not nodes:
         return ""
-    lines = ["Execution plan (DAG):"]
+    total = total_steps if total_steps > 0 else len(nodes)
+    done = sum(1 for n in nodes if n.status in {"done", "skipped"})
+    lines = ["ACTIVE EXECUTION PLAN (DAG — follow strictly):"]
     if result and result.reasoning:
         lines.append(f"Planning reasoning: {result.reasoning}")
+    active = active_nodes(nodes)
+    if active:
+        node = active[0]
+        lines.append(f"Current step ({done + 1}/{total}): [{node.id}] {node.task}")
     for node in nodes:
         deps = f" deps={node.deps}" if node.deps else ""
         lines.append(f"  - [{node.status}] {node.id}: {node.task}{deps}")
-    active = active_nodes(nodes)
-    if active:
-        lines.append(f"Focus on active node(s): {', '.join(n.id for n in active)}")
+    lines.extend([
+        "",
+        "Rules:",
+        "- Use tools to complete ONLY the current active node(s).",
+        "- When the current node is done with tools, call complete_plan_step (or update_plan_node for DAG).",
+        "- Do NOT skip nodes or work on later steps early.",
+        "- Call finish_task only after ALL plan nodes are complete.",
+    ])
     return "\n".join(lines) + "\n"
+
+
+def build_linear_plan_execution_section(
+    subtasks: list[str],
+    *,
+    total_steps: int = 0,
+) -> str:
+    if not subtasks:
+        return ""
+    total = total_steps if total_steps > 0 else len(subtasks)
+    done = total - len(subtasks)
+    current = subtasks[0]
+    lines = [
+        "ACTIVE EXECUTION PLAN (follow strictly):",
+        f"Current step ({done + 1}/{total}): {current}",
+        "",
+        "Rules:",
+        "- Use tools to complete ONLY the current step above.",
+        "- When the current step is done with tools, call complete_plan_step (not finish_task).",
+        "- Do NOT skip steps or work on later steps early.",
+        "- Call finish_task only after ALL steps are complete.",
+    ]
+    if len(subtasks) > 1:
+        lines.append("\nRemaining steps after current:")
+        for i, task in enumerate(subtasks[1:], start=done + 2):
+            lines.append(f"  {i}. {task}")
+    return "\n".join(lines) + "\n"
+
+
+def has_active_plan(subtasks: list[str], plan_nodes: list[PlanNode]) -> bool:
+    return bool(subtasks or plan_nodes)
 
 
 def _extract_json(content: str) -> dict[str, Any] | None:

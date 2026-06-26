@@ -36,6 +36,7 @@ def build_system_prompt(
     recall_context: str | None = None,
     plan_nodes: list[Any] | None = None,
     plan_reasoning: str = "",
+    plan_total_steps: int = 0,
     reflection_snippet: str | None = None,
     observation_snippet: str | None = None,
     prompt_profile: str | None = None,
@@ -85,23 +86,30 @@ Web and browser:
 """
 
     plan_section = ""
+    plan_total = plan_total_steps if plan_total_steps > 0 else 0
     if plan_nodes:
         from agent.reasoning.plan import PlanResult, plan_prompt_section
 
+        total = plan_total or len(plan_nodes)
         plan_section = "\n" + plan_prompt_section(
             PlanResult(reasoning=plan_reasoning, nodes=plan_nodes),
             plan_nodes,
+            total_steps=total,
         )
     elif subtasks:
-        items = "\n".join(f"  {i + 1}. {task}" for i, task in enumerate(subtasks))
-        plan_section = f"\nFollow this execution plan in order:\n{items}\n"
+        from agent.reasoning.plan import build_linear_plan_execution_section
+
+        total = plan_total or len(subtasks)
+        plan_section = "\n" + build_linear_plan_execution_section(
+            subtasks, total_steps=total
+        )
 
     if registry is not None:
         tool_names = ", ".join(tool.name for tool in registry.list_tools())
     else:
         tool_names = (
             "read_file, write_file, edit_file, list_directory, search_files, "
-            "run_command, run_python, http_request, ask_user, finish_task, update_goal, "
+            "run_command, run_python, http_request, ask_user, finish_task, complete_plan_step, update_goal, "
             "list_skills, load_skill, save_skill, create_schedule, list_schedules, remove_schedule, "
             "spawn_subagent, spawn_subagents"
         )
@@ -194,7 +202,12 @@ Multimodal I/O (CLI/TUI attachments under .agent/inbox/):
         observation_section = f"\nLatest observation: {observation_snippet}\n"
 
     reasoning_section = ""
-    if settings.dag_planning_enabled:
+    if plan_nodes or subtasks:
+        reasoning_section = (
+            "\nPlan execution: complete ONE plan step at a time using tools, "
+            "then call complete_plan_step. Use finish_task only when the entire user goal is done.\n"
+        )
+    elif settings.dag_planning_enabled:
         reasoning_section = (
             "\nWhen a DAG plan is active, complete the active node(s) before unrelated work. "
             "Call update_plan_node when a node is finished.\n"
@@ -232,7 +245,8 @@ Guidelines:
 6. When the user wants recurring or scheduled automation (daily/weekly tasks, timed reports, news digests), call create_schedule with a clear prompt and cron in SCHEDULE_TIMEZONE. Use list_schedules first to avoid duplicates. Remind that `agent schedule daemon` must be running.
 7. After solving a non-trivial reusable problem, call save_skill to persist the workflow for future sessions (auto-save also runs at task end when appropriate).
 8. If a tool fails, analyze the error and try a different approach. Do not repeat the same failing call.
-9. When the task is complete, call the finish_task tool with a clear summary.
+9. When an execution plan is active, call complete_plan_step after each plan step; call finish_task only when the entire goal is done.
+10. When the task is complete (no remaining plan steps), call finish_task with a clear summary.
 {multi_agent_section}{web_section}{rag_section}{multimodal_section}
 Available tools: {tool_names}.
 {skills_section}

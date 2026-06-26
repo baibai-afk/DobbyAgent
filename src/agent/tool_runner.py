@@ -31,6 +31,7 @@ SERIAL_TOOLS = frozenset({
     "run_python",
     "http_request",
     "finish_task",
+    "complete_plan_step",
     "ask_user",
     "list_skills",
     "load_skill",

@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type Dispatch,
   type ReactNode,
@@ -15,6 +16,10 @@ export const PENDING_SESSION = "__pending__";
 
 function sessionKey(sessionId: string | null): string {
   return sessionId ?? PENDING_SESSION;
+}
+
+function planModeStorageKey(sessionId: string | null): string {
+  return `orion_plan_mode_${sessionId ?? PENDING_SESSION}`;
 }
 
 type ChatContextValue = {
@@ -38,8 +43,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [sessionId, setSessionIdState] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
-  const [planMode, setPlanMode] = useState(false);
+  const [planMode, setPlanModeState] = useState(false);
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatItem[]>>({});
+
+  const setPlanMode = useCallback(
+    (enabled: boolean) => {
+      setPlanModeState(enabled);
+      sessionStorage.setItem(planModeStorageKey(sessionId), enabled ? "1" : "0");
+    },
+    [sessionId]
+  );
+
+  useEffect(() => {
+    const stored = sessionStorage.getItem(planModeStorageKey(sessionId));
+    setPlanModeState(stored === "1");
+  }, [sessionId]);
 
   const setSessionId = (id: string | null) => {
     setSessionIdState(id);

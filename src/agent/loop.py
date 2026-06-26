@@ -33,6 +33,8 @@ from agent.tools.skills import maybe_auto_load_skill
 from agent.trace.store import start_run_trace, write_run_event
 
 FINISH_TOOL = "finish_task"
+COMPLETE_PLAN_STEP_TOOL = "complete_plan_step"
+TERMINAL_TOOLS = frozenset({FINISH_TOOL, COMPLETE_PLAN_STEP_TOOL})
 
 
 def _guard_input(mem: TaskMemory, goal: str) -> AgentEvent | None:
@@ -183,6 +185,16 @@ class AgentLoop:
         mem.record_event(event)
         yield event
 
+    def _effective_max_steps(self, mem: TaskMemory) -> int:
+        if self.max_steps <= 0:
+            return self.max_steps
+        if not (mem.subtasks or mem.plan_nodes):
+            return self.max_steps
+        plan_len = mem.plan_total_steps or len(mem.subtasks) or len(mem.plan_nodes)
+        if plan_len <= 0:
+            return self.max_steps
+        return max(self.max_steps, plan_len * 2 + 5)
+
     def _emit_plan_events(
         self,
         mem: TaskMemory,
@@ -328,7 +340,10 @@ class AgentLoop:
                         yield from self._emit_interrupted(mem, 0)
                         return
 
-                wants_plan = plan_mode or (is_new_session and should_plan(goal))
+                wants_plan = (
+                    (plan_mode or (is_new_session and should_plan(goal)))
+                    and not _has_pending_execution(mem)
+                )
                 if wants_plan:
                     yield from self._emit_plan_events(mem, goal, plan_mode=plan_mode)
                     if _is_cancelled(mem):
@@ -336,9 +351,12 @@ class AgentLoop:
                         return
 
         start_step = mem.resume_step
+        if (mem.subtasks or mem.plan_nodes) and not mem.plan_total_steps:
+            mem.plan_total_steps = len(mem.subtasks) or len(mem.plan_nodes)
+        effective_max = self._effective_max_steps(mem)
         while True:
             last_step_error = False
-            for step in _iter_steps(start_step, self.max_steps):
+            for step in _iter_steps(start_step, effective_max):
                 if _is_cancelled(mem):
                     yield from self._emit_interrupted(mem, step)
                     return
@@ -364,9 +382,9 @@ class AgentLoop:
                         session_goal=mem.session_goal,
                         current_model=self.llm.model,
                     )
-                status_meta = _step_status_metadata(mem, step, self.max_steps)
+                status_meta = _step_status_metadata(mem, step, effective_max)
                 status_content = _step_status_content(
-                    mem, step, self.max_steps, phase="act"
+                    mem, step, effective_max, phase="act"
                 )
                 status_event = AgentEvent(
                     type="status",
@@ -449,6 +467,15 @@ class AgentLoop:
                 tool_calls = response["tool_calls"]
                 mem.last_step_tool_names = [str(c.get("name", "")) for c in tool_calls if c.get("name")]
 
+                if tool_calls:
+                    mem.consecutive_thought_only_steps = 0
+                elif content and _has_pending_execution(mem):
+                    mem.consecutive_thought_only_steps += 1
+                    if mem.consecutive_thought_only_steps >= 2:
+                        _inject_plan_nudge(mem, force=True)
+                else:
+                    mem.consecutive_thought_only_steps = 0
+
                 if _is_cancelled(mem):
                     yield from self._emit_interrupted(mem, step)
                     return
@@ -484,11 +511,11 @@ class AgentLoop:
                     return
 
                 if tool_calls:
-                    finish_call = next(
-                        (call for call in tool_calls if call["name"] == FINISH_TOOL),
+                    terminal_call = next(
+                        (call for call in tool_calls if call["name"] in TERMINAL_TOOLS),
                         None,
                     )
-                    if finish_call and len(tool_calls) == 1:
+                    if terminal_call and len(tool_calls) == 1:
                         paused = yield from self._handle_tool_batch(
                             mem, step, content, tool_calls, single_finish=True
                         )
@@ -820,21 +847,45 @@ class AgentLoop:
             _refresh_system_prompt(mem, self.registry, goal=_latest_user_goal(mem) or None)
 
         if executed.call["name"] == "update_plan_node" and executed.result.success:
-            _refresh_system_prompt(mem, self.registry, goal=_latest_user_goal(mem) or None)
+            from agent.reasoning.plan import nodes_to_subtasks
 
-        if executed.call["name"] == FINISH_TOOL and executed.result.success:
-            _advance_plan_on_finish(mem)
-            if not self.subagent_mode and _has_incomplete_work(mem):
-                goal_text = _latest_user_goal(mem)
-                _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
-                if _has_pending_execution(mem):
-                    message = "Plan step complete; continuing with remaining subtasks..."
-                else:
-                    message = "finish_task received but work remains; continuing execution..."
-                    _inject_execution_nudge(mem)
+            if mem.plan_nodes:
+                mem.subtasks = nodes_to_subtasks(mem.plan_nodes)
+            mem.sync_plan_progress_message()
+            _refresh_system_prompt(mem, self.registry, goal=_latest_user_goal(mem) or None)
+            progress = _make_plan_progress_event(mem, step)
+            mem.record_event(progress)
+            yield progress
+
+        if executed.call["name"] == COMPLETE_PLAN_STEP_TOOL and executed.result.success:
+            mem.sync_plan_progress_message()
+            goal_text = _latest_user_goal(mem)
+            _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+            progress = _make_plan_progress_event(mem, step)
+            mem.record_event(progress)
+            yield progress
+            if not self.subagent_mode and _has_pending_execution(mem):
                 status = AgentEvent(
                     type="status",
-                    content=message,
+                    content="Plan step complete; continuing with next step...",
+                    metadata={"step": step, "plan_continue": True},
+                )
+                mem.record_event(status)
+                yield status
+                return False
+            return False
+
+        if executed.call["name"] == FINISH_TOOL and executed.result.success:
+            if not self.subagent_mode and _has_pending_execution(mem):
+                goal_text = _latest_user_goal(mem)
+                _inject_plan_nudge(mem, force=True)
+                _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+                status = AgentEvent(
+                    type="status",
+                    content=(
+                        "finish_task called but plan steps remain; complete the current step "
+                        "with tools, then call complete_plan_step."
+                    ),
                     metadata={"step": step, "plan_continue": True},
                 )
                 mem.record_event(status)
@@ -889,16 +940,32 @@ class AgentLoop:
                 )[0]
             clear_pending(mem)
             yield from self._emit_tool_events(mem, step, executed)
-            if executed.call["name"] == FINISH_TOOL and executed.result.success:
-                _advance_plan_on_finish(mem)
-                if not self.subagent_mode and _has_incomplete_work(mem):
-                    goal_text = _latest_user_goal(mem)
-                    _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
-                    if not _has_pending_execution(mem):
-                        _inject_execution_nudge(mem)
+            if executed.call["name"] == COMPLETE_PLAN_STEP_TOOL and executed.result.success:
+                mem.sync_plan_progress_message()
+                goal_text = _latest_user_goal(mem)
+                _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+                progress = _make_plan_progress_event(mem, step)
+                mem.record_event(progress)
+                yield progress
+                if not self.subagent_mode and _has_pending_execution(mem):
                     status = AgentEvent(
                         type="status",
-                        content="Continuing execution...",
+                        content="Plan step complete; continuing with next step...",
+                        metadata={"step": step, "plan_continue": True},
+                    )
+                    mem.record_event(status)
+                    yield status
+            elif executed.call["name"] == FINISH_TOOL and executed.result.success:
+                if not self.subagent_mode and _has_pending_execution(mem):
+                    goal_text = _latest_user_goal(mem)
+                    _inject_plan_nudge(mem, force=True)
+                    _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+                    status = AgentEvent(
+                        type="status",
+                        content=(
+                            "finish_task called but plan steps remain; complete the current step "
+                            "with tools, then call complete_plan_step."
+                        ),
                         metadata={"step": step, "plan_continue": True},
                     )
                     mem.record_event(status)
@@ -1075,6 +1142,13 @@ def _after_act_step(
 ) -> Iterator[bool]:
     err = _step_had_failure(mem, step)
     settings = get_settings()
+    if (
+        settings.plan_fast_exec
+        and _has_pending_execution(mem)
+        and not err
+    ):
+        mem.last_observation = ""
+        return err
     if settings.paor_enabled:
         from agent.reasoning.paor import run_post_act_paor
 
@@ -1119,10 +1193,9 @@ def _step_status_metadata(
             meta["subtask_total"] = len(mem.plan_nodes)
             return meta
     if mem.subtasks:
-        idx = min(max(step - 1, 0), len(mem.subtasks) - 1)
-        meta["subtask_index"] = idx + 1
-        meta["subtask_total"] = len(mem.subtasks)
-        meta["subtask"] = mem.subtasks[idx]
+        meta["subtask_index"] = (mem.plan_total_steps or len(mem.subtasks)) - len(mem.subtasks) + 1
+        meta["subtask_total"] = mem.plan_total_steps or len(mem.subtasks)
+        meta["subtask"] = mem.subtasks[0]
     return meta
 
 
@@ -1146,11 +1219,12 @@ def _step_status_content(
                 task = task[:33] + "..."
             prefix = f"Plan {node.id}: {task} — "
     elif mem.subtasks:
-        idx = min(max(step - 1, 0), len(mem.subtasks) - 1)
-        task = mem.subtasks[idx]
+        task = mem.subtasks[0]
         if len(task) > 36:
             task = task[:33] + "..."
-        prefix = f"Subtask {idx + 1}/{len(mem.subtasks)}: {task} — "
+        idx = (mem.plan_total_steps or len(mem.subtasks)) - len(mem.subtasks) + 1
+        total = mem.plan_total_steps or len(mem.subtasks)
+        prefix = f"Subtask {idx}/{total}: {task} — "
     label = _step_label(step, max_steps)
     if phase == "tool" and tool:
         return f"{prefix}Running {tool} ({label})..."
@@ -1193,6 +1267,7 @@ def _tool_schemas_for_step(
         recent_tool_names=_recent_tool_names(mem),
         subagent_depth=mem.subagent_depth,
         has_session_goal=mem.session_goal is not None,
+        has_active_plan=bool(mem.subtasks or mem.plan_nodes),
     )
     return registry.openai_schemas(names)
 
@@ -1273,6 +1348,7 @@ def _refresh_system_prompt(
             recall_context=recall or None,
             plan_nodes=mem.plan_nodes or None,
             plan_reasoning=mem.plan_reasoning,
+            plan_total_steps=mem.plan_total_steps,
             reflection_snippet=mem.reflection_snippet or None,
             observation_snippet=mem.last_observation or None,
             prompt_profile=mem.prompt_profile,
@@ -1305,18 +1381,6 @@ def _build_step_reflection(llm: LLMClient, *, step: int, failures: list[str]) ->
         except RuntimeError:
             pass
     return prompt
-
-
-def _advance_plan_on_finish(mem: TaskMemory) -> None:
-    if mem.plan_nodes:
-        from agent.reasoning.plan import active_nodes, mark_node_done
-
-        active = active_nodes(mem.plan_nodes)
-        if active:
-            mark_node_done(mem.plan_nodes, active[0].id)
-        return
-    if mem.subtasks:
-        mem.subtasks = mem.subtasks[1:]
 
 
 def _should_finalize_task(mem: TaskMemory) -> bool:
@@ -1355,6 +1419,54 @@ _EXECUTION_NUDGE = (
 )
 
 
+def _plan_current_task(mem: TaskMemory) -> str:
+    if mem.plan_nodes:
+        from agent.reasoning.plan import active_nodes
+
+        active = active_nodes(mem.plan_nodes)
+        if active:
+            return active[0].task
+    if mem.subtasks:
+        return mem.subtasks[0]
+    return ""
+
+
+def _make_plan_progress_event(mem: TaskMemory, step: int) -> AgentEvent:
+    total = mem.plan_total_steps or len(mem.subtasks) or len(mem.plan_nodes)
+    if mem.plan_nodes:
+        done = sum(1 for n in mem.plan_nodes if n.status in {"done", "skipped"})
+    else:
+        done = max(0, total - len(mem.subtasks))
+    metadata: dict[str, Any] = {
+        "step": step,
+        "subtasks": list(mem.subtasks),
+        "completed_index": done,
+        "subtask_total": total,
+    }
+    if mem.plan_nodes:
+        metadata["plan_nodes"] = [n.to_dict() for n in mem.plan_nodes]
+        metadata["reasoning"] = mem.plan_reasoning
+    return AgentEvent(type="plan_progress", content="", metadata=metadata)
+
+
+def _inject_plan_nudge(mem: TaskMemory, *, force: bool = False) -> None:
+    task = _plan_current_task(mem)
+    if not task:
+        _inject_execution_nudge(mem)
+        return
+    nudge = (
+        f"Focus on the CURRENT plan step only: {task}. "
+        "Use tools to complete it, then call complete_plan_step with a brief summary. "
+        "Do not skip ahead or call finish_task until ALL plan steps are done."
+    )
+    if not force and mem.messages:
+        last = mem.messages[-1]
+        if last.get("role") == "user" and task in str(last.get("content", "")):
+            return
+    mem.add_user_message(nudge)
+    mem.invalidate_llm_view()
+
+
 def _inject_execution_nudge(mem: TaskMemory) -> None:
     if mem.messages:
         last = mem.messages[-1]
@@ -1375,7 +1487,10 @@ def _maybe_continue_executing(
 ) -> Iterator[AgentEvent]:
     if not _should_continue_after_text(mem):
         return False
-    _inject_execution_nudge(mem)
+    if _has_pending_execution(mem):
+        _inject_plan_nudge(mem)
+    else:
+        _inject_execution_nudge(mem)
     _refresh_system_prompt(mem, registry, goal=goal)
     mem.resume_step = step + 1
     status = AgentEvent(

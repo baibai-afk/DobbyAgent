@@ -12,6 +12,7 @@ READONLY_TOOLS = frozenset({
     "apply_template",
     "http_request",
     "finish_task",
+    "complete_plan_step",
     "list_skills",
     "load_skill",
     "update_goal",

@@ -210,6 +210,7 @@ class Settings(BaseSettings):
     plan_with_alternatives: bool = False
 
     paor_enabled: bool = True
+    plan_fast_exec: bool = True
     replan_enabled: bool = False
     replan_failure_threshold: int = 2
     replan_max_count: int = 3

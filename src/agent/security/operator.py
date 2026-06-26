@@ -15,6 +15,7 @@ READONLY_OPERATOR_TOOLS = frozenset({
     "list_skills",
     "load_skill",
     "finish_task",
+    "complete_plan_step",
     "ask_user",
     "semantic_search",
     "kb_search",

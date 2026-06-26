@@ -39,6 +39,7 @@ AgentEventType = Literal[
     "observe",
     "reflect",
     "replan",
+    "plan_progress",
 ]
 
 @dataclass
@@ -67,6 +68,8 @@ class TaskMemory:
     subtasks: list[str] = field(default_factory=list)
     plan_nodes: list[Any] = field(default_factory=list)
     plan_reasoning: str = ""
+    plan_total_steps: int = 0
+    consecutive_thought_only_steps: int = 0
     last_step_tool_names: list[str] = field(default_factory=list)
     reflection_snippet: str = ""
     last_observation: str = ""
@@ -166,10 +169,13 @@ class TaskMemory:
 
     def add_plan(self, subtasks: list[str]) -> None:
         self.subtasks = subtasks
-        plan_text = "Execution plan:\n" + "\n".join(
-            f"{i + 1}. {task}" for i, task in enumerate(subtasks)
+        self.plan_total_steps = len(subtasks)
+        from agent.reasoning.plan import build_linear_plan_execution_section
+
+        plan_text = build_linear_plan_execution_section(
+            subtasks, total_steps=self.plan_total_steps
         )
-        self.messages.append({"role": "assistant", "content": plan_text})
+        self.messages.append({"role": "assistant", "content": plan_text.strip()})
 
     def add_dag_plan(self, *, reasoning: str, nodes: list[Any]) -> None:
         from agent.reasoning.plan import PlanResult, nodes_to_subtasks, plan_prompt_section
@@ -177,8 +183,44 @@ class TaskMemory:
         self.plan_nodes = nodes
         self.plan_reasoning = reasoning
         self.subtasks = nodes_to_subtasks(nodes)
-        plan_text = plan_prompt_section(PlanResult(reasoning=reasoning, nodes=nodes), nodes)
+        self.plan_total_steps = len(nodes)
+        plan_text = plan_prompt_section(
+            PlanResult(reasoning=reasoning, nodes=nodes),
+            nodes,
+            total_steps=self.plan_total_steps,
+        )
         self.messages.append({"role": "assistant", "content": plan_text.strip()})
+
+    def sync_plan_progress_message(self) -> None:
+        if not self.subtasks and not self.plan_nodes:
+            if self.plan_total_steps <= 0:
+                return
+            total = self.plan_total_steps
+            text = f"Plan progress ({total}/{total} done). All steps complete."
+        elif self.subtasks:
+            total = self.plan_total_steps or len(self.subtasks)
+            done = max(0, total - len(self.subtasks))
+            current = self.subtasks[0]
+            text = f"Plan progress ({done}/{total} done). Current step: {current}"
+        else:
+            total = self.plan_total_steps or len(self.plan_nodes)
+            done = sum(
+                1 for n in self.plan_nodes if getattr(n, "status", "") in {"done", "skipped"}
+            )
+            from agent.reasoning.plan import active_nodes
+
+            active = active_nodes(self.plan_nodes)
+            current = active[0].task if active else "none"
+            text = f"Plan progress ({done}/{total} done). Current node: {current}"
+        for msg in reversed(self.messages):
+            if msg.get("role") == "assistant" and str(msg.get("content", "")).startswith(
+                "Plan progress:"
+            ):
+                msg["content"] = text
+                self.invalidate_llm_view()
+                return
+        self.messages.append({"role": "assistant", "content": text})
+        self.invalidate_llm_view()
 
     def get_final_answer(self) -> str | None:
         for event in reversed(self.events):

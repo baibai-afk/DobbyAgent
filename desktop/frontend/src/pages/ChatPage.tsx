@@ -269,11 +269,17 @@ export function ChatPage() {
         ];
       });
       handleAgentEvent(ev);
+      if (ev.type === "plan") {
+        setPlanMode(true);
+      }
+      if (ev.type === "final") {
+        setPlanMode(false);
+      }
       if (ev.type === "goal_status" || ev.type === "goal_resume") {
         void reloadGoal();
       }
     },
-    [handleAgentEvent, reloadGoal, setMessages]
+    [handleAgentEvent, reloadGoal, setMessages, setPlanMode]
   );
 
   const consumeStream = async (
@@ -348,7 +354,6 @@ export function ChatPage() {
         ),
         useGoalMode
       );
-      setPlanMode(false);
       await reloadGoal();
     } catch (e) {
       appendAgentEvent({ type: "error", content: String(e) });

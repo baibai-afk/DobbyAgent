@@ -26,7 +26,56 @@ const TYPE_LABEL: Record<string, string> = {
 
 const SPAWN_TOOLS = new Set(["spawn_subagent", "spawn_subagents"]);
 
-const HIDDEN_EVENT_TYPES = new Set(["usage", "checkpoint", "approval_required"]);
+const HIDDEN_EVENT_TYPES = new Set(["usage", "checkpoint", "approval_required", "plan_progress"]);
+
+function derivePlanProgress(items: ChatItem[]): {
+  current: number;
+  total: number;
+  task: string;
+} | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item.kind !== "agent") continue;
+    const ev = item.event;
+    if (ev.type === "plan_progress") {
+      const meta = ev.metadata || {};
+      const total = Number(meta.subtask_total) || 0;
+      const done = Number(meta.completed_index) || 0;
+      const subtasks = Array.isArray(meta.subtasks) ? (meta.subtasks as string[]) : [];
+      const task = subtasks[0] || "";
+      if (!total) return null;
+      return { current: Math.min(done + 1, total), total, task };
+    }
+    if (ev.type === "plan") {
+      const meta = ev.metadata || {};
+      const subtasks = Array.isArray(meta.subtasks) ? (meta.subtasks as string[]) : [];
+      const total = subtasks.length;
+      if (!total) return null;
+      return { current: 1, total, task: subtasks[0] || "" };
+    }
+  }
+  return null;
+}
+
+function PlanProgressBar({
+  current,
+  total,
+  task,
+}: {
+  current: number;
+  total: number;
+  task: string;
+}) {
+  const label = task.length > 40 ? `${task.slice(0, 37)}…` : task;
+  return (
+    <div className="rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-900">
+      <span className="font-medium">
+        Plan {current}/{total}
+      </span>
+      {label ? <span className="text-violet-700"> · 当前：{label}</span> : null}
+    </div>
+  );
+}
 
 const COLLAPSIBLE_EVENT_TYPES = new Set([
   "thought",
@@ -273,6 +322,7 @@ export function shouldSkipAgentEvent(ev: AgentEvent): boolean {
   }
   if (ev.type === "tool_call" && SPAWN_TOOLS.has(ev.content)) return true;
   if (ev.type === "plan") return true;
+  if (ev.type === "plan_progress") return true;
   return false;
 }
 
@@ -469,6 +519,8 @@ export function ChatMessageList({
     [items, streamBusy]
   );
 
+  const planProgress = useMemo(() => derivePlanProgress(items), [items]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !items.length) return;
@@ -491,6 +543,13 @@ export function ChatMessageList({
 
   return (
     <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-3">
+      {planProgress && (
+        <PlanProgressBar
+          current={planProgress.current}
+          total={planProgress.total}
+          task={planProgress.task}
+        />
+      )}
       {render.map((node) => {
         if (node.type === "user") {
           return <UserMessageBubble key={node.id} content={node.content} />;

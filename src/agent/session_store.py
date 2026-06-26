@@ -15,27 +15,31 @@ from agent.ingest.inbox import Attachment
 from agent.reasoning.plan import PlanNode
 
 
-def _serialize_plan(nodes: list[PlanNode], reasoning: str) -> str | None:
+def _serialize_plan(nodes: list[PlanNode], reasoning: str, *, total_steps: int = 0) -> str | None:
     if not nodes:
         return None
-    return json.dumps(
-        {"reasoning": reasoning, "nodes": [n.to_dict() for n in nodes]},
-        ensure_ascii=False,
-    )
+    payload: dict[str, Any] = {
+        "reasoning": reasoning,
+        "nodes": [n.to_dict() for n in nodes],
+    }
+    if total_steps > 0:
+        payload["total_steps"] = total_steps
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def _deserialize_plan(data: str | None) -> tuple[list[PlanNode], str]:
+def _deserialize_plan(data: str | None) -> tuple[list[PlanNode], str, int]:
     if not data:
-        return [], ""
+        return [], "", 0
     payload = json.loads(data)
     if not isinstance(payload, dict):
-        return [], ""
+        return [], "", 0
     nodes = [
         PlanNode.from_dict(item)
         for item in payload.get("nodes", [])
         if isinstance(item, dict)
     ]
-    return nodes, str(payload.get("reasoning", ""))
+    total = int(payload.get("total_steps", 0) or 0)
+    return nodes, str(payload.get("reasoning", "")), total
 
 
 def _migrate_schema(conn: sqlite3.Connection) -> None:
@@ -356,7 +360,13 @@ def load_session(session_id: str) -> TaskMemory | None:
         raw_attachments = meta["attachments_json"] if "attachments_json" in meta.keys() else "[]"
         mem.attachments = _deserialize_attachments(raw_attachments)
         raw_plan = meta["plan_json"] if "plan_json" in meta.keys() else None
-        mem.plan_nodes, mem.plan_reasoning = _deserialize_plan(raw_plan)
+        mem.plan_nodes, mem.plan_reasoning, plan_total = _deserialize_plan(raw_plan)
+        if plan_total > 0:
+            mem.plan_total_steps = plan_total
+        elif mem.plan_nodes:
+            mem.plan_total_steps = len(mem.plan_nodes)
+        elif mem.subtasks and not mem.plan_total_steps:
+            mem.plan_total_steps = len(mem.subtasks)
         raw_paor = meta["paor_json"] if "paor_json" in meta.keys() else None
         _deserialize_paor(raw_paor, mem)
         raw_profile = meta["prompt_profile"] if "prompt_profile" in meta.keys() else None
@@ -461,7 +471,11 @@ def save_session(memory: TaskMemory, *, force: bool = False) -> None:
                 json.dumps(memory.loaded_skills, ensure_ascii=False),
                 serialize_goal(memory.session_goal),
                 _serialize_attachments(memory.attachments),
-                _serialize_plan(memory.plan_nodes, memory.plan_reasoning),
+                _serialize_plan(
+                    memory.plan_nodes,
+                    memory.plan_reasoning,
+                    total_steps=memory.plan_total_steps,
+                ),
                 _serialize_paor(memory),
                 memory.prompt_profile,
                 memory.output_format,

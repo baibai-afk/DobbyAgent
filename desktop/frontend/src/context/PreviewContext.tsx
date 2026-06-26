@@ -203,6 +203,32 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           subtasks,
           planNodes,
         });
+        return;
+      }
+
+      if (ev.type === "plan_progress") {
+        const planNodes = Array.isArray(meta.plan_nodes)
+          ? (meta.plan_nodes as PlanNode[])
+          : undefined;
+        const subtasks = Array.isArray(meta.subtasks)
+          ? (meta.subtasks as string[])
+          : undefined;
+        const current = targetRef.current;
+        const payload = {
+          reasoning:
+            typeof meta.reasoning === "string"
+              ? meta.reasoning
+              : current?.kind === "plan"
+                ? current.reasoning
+                : undefined,
+          subtasks,
+          planNodes,
+        };
+        if (current?.kind === "plan") {
+          setTarget({ kind: "plan", ...payload });
+        } else {
+          openPlan(payload);
+        }
       }
     },
     [openFile, openUrl, openPlan, refresh]

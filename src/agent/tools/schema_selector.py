@@ -11,6 +11,7 @@ CORE_TOOLS = frozenset({
     "list_directory",
     "search_files",
     "finish_task",
+    "complete_plan_step",
     "ask_user",
 })
 
@@ -77,10 +78,14 @@ def select_tool_names(
     recent_tool_names: list[str],
     subagent_depth: int,
     has_session_goal: bool,
+    has_active_plan: bool = False,
 ) -> frozenset[str]:
     settings = get_settings()
     available = {tool.name for tool in registry.list_tools()}
     selected: set[str] = set(CORE_TOOLS & available)
+
+    if has_active_plan and "complete_plan_step" in available:
+        selected.add("complete_plan_step")
 
     if has_session_goal:
         selected.update(GOAL_TOOLS & available)

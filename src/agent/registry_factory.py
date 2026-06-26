@@ -270,6 +270,9 @@ def _register_optional_tools(registry: ToolRegistry) -> None:
 
 def _register_reasoning_tools(registry: ToolRegistry) -> None:
     settings = get_settings()
+    from agent.tools.plan_tools import CompletePlanStepTool
+
+    registry.register(CompletePlanStepTool())
     if settings.dag_planning_enabled:
         from agent.tools.plan_tools import UpdatePlanNodeTool
 
