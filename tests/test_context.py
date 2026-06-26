@@ -78,6 +78,70 @@ class TestRepairMessages(unittest.TestCase):
         repaired = repair_tool_call_messages(messages)
         self.assertEqual(repaired[2]["role"], "tool")
 
+    def test_repair_drops_orphan_tool_messages(self) -> None:
+        from agent.context import prepare_messages_for_tool_api, repair_tool_call_messages
+
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "go"},
+            {
+                "role": "tool",
+                "tool_call_id": "orphan",
+                "name": "read_file",
+                "content": "data",
+            },
+            {"role": "assistant", "content": "done"},
+        ]
+        repaired = repair_tool_call_messages(messages)
+        roles = [m["role"] for m in repaired]
+        self.assertEqual(roles, ["system", "user", "assistant"])
+
+    def test_prepare_normalizes_assistant_tool_content(self) -> None:
+        from agent.context import prepare_messages_for_tool_api
+
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "1", "name": "read_file", "content": "ok"},
+        ]
+        prepared = prepare_messages_for_tool_api(messages)
+        assistant = prepared[2]
+        self.assertIsNone(assistant["content"])
+        self.assertEqual(prepared[3]["role"], "tool")
+
+    def test_flatten_removes_tool_roles(self) -> None:
+        from agent.context import flatten_tool_messages_for_llm
+
+        messages = [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "1", "name": "read_file", "content": "ok"},
+        ]
+        flat = flatten_tool_messages_for_llm(messages)
+        self.assertEqual([m["role"] for m in flat], ["user", "assistant"])
+        self.assertIn("[Tool read_file]", flat[1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

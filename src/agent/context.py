@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,7 +55,14 @@ def compress_messages_for_memory(
     memory: Any | None = None,
 ) -> list[dict[str, Any]]:
     if memory is None:
-        return compress_messages(messages, step=step)
+        return prepare_messages_for_tool_api(compress_messages(messages, step=step))
+
+    repaired_source = repair_tool_call_messages(memory.messages)
+    if repair_changed_messages(memory.messages, repaired_source):
+        memory.messages = repaired_source
+        memory.invalidate_llm_view()
+        messages = memory.messages
+
     cache = CompressCache(
         view=memory.llm_view,
         source_len=memory.llm_view_source_len,
@@ -64,7 +72,7 @@ def compress_messages_for_memory(
     memory.llm_view = cache.view
     memory.llm_view_source_len = cache.source_len
     memory.llm_view_step = cache.step
-    return result
+    return prepare_messages_for_tool_api(result)
 
 
 def _compress_full(messages: list[dict[str, Any]], step: int, settings: Any) -> list[dict[str, Any]]:
@@ -89,10 +97,9 @@ def _store_cache(
 
 
 def repair_tool_call_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ensure every assistant tool_calls message is followed by matching tool results."""
+    """Ensure tool-call transcripts are valid for OpenAI-compatible APIs."""
     repaired = copy.deepcopy(messages)
     index = 0
-    changed = False
     while index < len(repaired):
         message = repaired[index]
         if message.get("role") != "assistant" or not message.get("tool_calls"):
@@ -104,13 +111,12 @@ def repair_tool_call_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
         }
         cursor = index + 1
         while cursor < len(repaired) and repaired[cursor].get("role") == "tool":
-            tool_call_id = repaired[cursor].get("tool_call_id")
+            tool_call_id = str(repaired[cursor].get("tool_call_id", ""))
             if tool_call_id in expected:
                 expected.pop(tool_call_id)
             cursor += 1
 
         if expected:
-            changed = True
             for call in message["tool_calls"]:
                 call_id = call.get("id")
                 if call_id not in expected:
@@ -128,14 +134,162 @@ def repair_tool_call_messages(messages: list[dict[str, Any]]) -> list[dict[str, 
                 cursor += 1
 
         index = cursor
-    return repaired
+
+    repaired = _drop_orphan_tool_messages(repaired)
+    return _strip_dangling_tool_calls(repaired)
+
+
+def _strip_dangling_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop assistant tool_calls blocks that still have no following tool results."""
+    cleaned: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
+            cleaned.append(message)
+            index += 1
+            continue
+
+        expected_ids = {
+            str(call.get("id"))
+            for call in message.get("tool_calls", [])
+            if call.get("id")
+        }
+        cursor = index + 1
+        matched: set[str] = set()
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            tool_call_id = str(messages[cursor].get("tool_call_id", ""))
+            if tool_call_id in expected_ids:
+                matched.add(tool_call_id)
+            cursor += 1
+
+        block = messages[index:cursor]
+        if expected_ids and matched == expected_ids:
+            cleaned.extend(block)
+        else:
+            note = message.get("content")
+            summary = note if isinstance(note, str) and note.strip() else "[Removed invalid tool-call block]"
+            for tool_message in messages[index + 1 : cursor]:
+                snippet = str(tool_message.get("content") or "")[:500]
+                if snippet:
+                    summary += f"\n[tool output]: {snippet}"
+            cleaned.append({"role": "assistant", "content": summary})
+        index = cursor
+    return cleaned
+
+
+def _drop_orphan_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove tool results that are not tied to the preceding assistant tool_calls."""
+    cleaned: list[dict[str, Any]] = []
+    for message in messages:
+        if message.get("role") != "tool":
+            cleaned.append(message)
+            continue
+
+        prev = cleaned[-1] if cleaned else None
+        if prev is None or prev.get("role") != "assistant" or not prev.get("tool_calls"):
+            continue
+
+        tool_call_id = str(message.get("tool_call_id", ""))
+        valid_ids = {str(call.get("id", "")) for call in prev.get("tool_calls", [])}
+        if tool_call_id and tool_call_id in valid_ids:
+            cleaned.append(message)
+    return cleaned
 
 
 def repair_changed_messages(
     original: list[dict[str, Any]],
     repaired: list[dict[str, Any]],
 ) -> bool:
-    return len(original) != len(repaired)
+    return original != repaired
+
+
+def normalize_tool_call_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for message in messages:
+        item = dict(message)
+        role = item.get("role")
+        if role == "assistant" and item.get("tool_calls"):
+            text = item.get("content")
+            item["content"] = text if isinstance(text, str) and text.strip() else None
+            fixed_calls: list[dict[str, Any]] = []
+            for index, call in enumerate(item["tool_calls"]):
+                call_id = str(call.get("id") or f"call_{index}")
+                fn = call.get("function")
+                if isinstance(fn, dict):
+                    name = str(fn.get("name") or call.get("name") or "tool")
+                    arguments = fn.get("arguments", "{}")
+                else:
+                    name = str(call.get("name") or "tool")
+                    arguments = call.get("arguments", {})
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(arguments, ensure_ascii=False)
+                fixed_calls.append(
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments},
+                    }
+                )
+            item["tool_calls"] = fixed_calls
+        if role == "tool":
+            item["tool_call_id"] = str(item.get("tool_call_id") or "")
+            item["name"] = str(item.get("name") or "tool")
+            content = item.get("content")
+            item["content"] = "" if content is None else str(content)
+        normalized.append(item)
+    return normalized
+
+
+def prepare_messages_for_tool_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sanitize_messages_for_llm(
+        normalize_tool_call_messages(repair_tool_call_messages(messages))
+    )
+
+
+def flatten_tool_messages_for_llm(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Last-resort: replace tool-call transcript with plain assistant summaries."""
+    flat: list[dict[str, Any]] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        role = message.get("role")
+        if role != "assistant" or not message.get("tool_calls"):
+            flat.append(dict(message))
+            index += 1
+            continue
+
+        parts: list[str] = []
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            parts.append(content.strip())
+
+        calls = message.get("tool_calls") or []
+        cursor = index + 1
+        tool_messages: list[dict[str, Any]] = []
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            tool_messages.append(messages[cursor])
+            cursor += 1
+
+        for call_index, call in enumerate(calls):
+            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+            name = str(fn.get("name") or call.get("name") or "tool")
+            call_id = str(call.get("id") or "")
+            output = ""
+            for tool_message in tool_messages:
+                if call_id and str(tool_message.get("tool_call_id") or "") == call_id:
+                    output = str(tool_message.get("content") or "")
+                    break
+            if not output and call_index < len(tool_messages):
+                output = str(tool_messages[call_index].get("content") or "")
+            if len(output) > 2000:
+                output = output[:2000] + "...[truncated]"
+            parts.append(f"[Tool {name}]: {output or '(no output)'}")
+
+        flat.append({"role": "assistant", "content": "\n".join(parts) or "(tool activity condensed)"})
+        index = cursor
+
+    return sanitize_messages_for_llm(flat)
 
 
 def sanitize_messages_for_llm(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -157,8 +311,13 @@ def sanitize_messages_for_llm(messages: list[dict[str, Any]]) -> list[dict[str, 
             elif not isinstance(content, str):
                 item["content"] = str(content)
         if role == "assistant":
-            if item.get("content") is None:
+            if item.get("tool_calls"):
+                text = item.get("content")
+                item["content"] = text if isinstance(text, str) and text.strip() else None
+            elif item.get("content") is None:
                 item["content"] = ""
+            if item.get("content") is None and not item.get("tool_calls"):
+                continue
             if not item.get("content") and not item.get("tool_calls"):
                 continue
         if settings.redact_in_llm_context and isinstance(item.get("content"), str):

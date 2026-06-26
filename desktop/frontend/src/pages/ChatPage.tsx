@@ -6,6 +6,7 @@ import {
   SessionGoal,
   cancelChat,
   createDraftSession,
+  getSessionDetail,
   getSessionGoal,
   getSettings,
   patchSettings,
@@ -33,12 +34,69 @@ function nextItemId(prefix: string): string {
   return `${prefix}-${itemCounter}-${Date.now()}`;
 }
 
+function sessionDetailToChatItems(detail: {
+  turns: Array<{ role: string; content: string; events?: AgentEvent[] }>;
+}): ChatItem[] {
+  const items: ChatItem[] = [];
+  let at = Date.now() - (detail.turns.length + 1) * 1000;
+  for (const turn of detail.turns) {
+    at += 1000;
+    if (turn.role === "user") {
+      items.push({
+        kind: "user",
+        id: nextItemId("user"),
+        content: String(turn.content || ""),
+        at,
+      });
+      continue;
+    }
+    for (const ev of turn.events || []) {
+      items.push({
+        kind: "agent",
+        id: nextItemId("agent"),
+        event: ev,
+        at: (at += 1),
+      });
+    }
+    if (turn.content) {
+      const hasFinal = (turn.events || []).some((ev) => ev.type === "final");
+      const hasTerminal = (turn.events || []).some((ev) =>
+        ["final", "error", "step_limit", "interrupted"].includes(ev.type)
+      );
+      if (!hasFinal && !hasTerminal) {
+        items.push({
+          kind: "agent",
+          id: nextItemId("agent"),
+          event: {
+            type: "interrupted",
+            content: String(turn.content),
+            metadata: { incomplete: true },
+          },
+          at: (at += 1),
+        });
+      }
+    }
+  }
+  return items;
+}
+
 export function ChatPage() {
-  const { sessionId, setSessionId, model, setModel, chatMode, setChatMode, planMode, setPlanMode } =
-    useChatContext();
-  const { target, handleAgentEvent, setPolling } = usePreview();
+  const {
+    sessionId,
+    setSessionId,
+    model,
+    setModel,
+    chatMode,
+    setChatMode,
+    planMode,
+    setPlanMode,
+    messages,
+    setMessages,
+    migratePendingMessages,
+    clearSessionMessages,
+  } = useChatContext();
+  const { target, handleAgentEvent, setPolling, close: closePreview } = usePreview();
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState<PausedPayload | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -49,7 +107,8 @@ export function ChatPage() {
   const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
   const [goalStatus, setGoalStatus] = useState("");
   const activeSessionIdRef = useRef<string | null>(sessionId);
-  const prevSessionIdRef = useRef<string | null>(sessionId);
+  const prevSessionIdRef = useRef<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const prev = prevSessionIdRef.current;
@@ -57,16 +116,48 @@ export function ChatPage() {
     activeSessionIdRef.current = sessionId;
     setSessionGoal(null);
     setGoalStatus("");
+
     if (sessionId === null) {
-      setMessages([]);
+      // Only clear pending buffer when explicitly switching away from a session (新建任务).
+      if (prev !== null) {
+        clearSessionMessages(null);
+      }
       setPaused(null);
+      closePreview();
       return;
     }
-    if (prev !== null && prev !== sessionId) {
-      setMessages([]);
+
+    if (busy) return;
+
+    const sessionChanged = prev !== null && prev !== sessionId;
+    if (sessionChanged) {
       setPaused(null);
+    } else if (messages.length > 0) {
+      return;
     }
-  }, [sessionId]);
+
+    let cancelled = false;
+    getSessionDetail(sessionId)
+      .then((detail) => {
+        if (cancelled) return;
+        setMessages((current) => {
+          if (!sessionChanged && current.length > 0) return current;
+          const loaded = sessionDetailToChatItems(detail);
+          return loaded.length > 0 ? loaded : current;
+        });
+        setPaused(null);
+      })
+      .catch(() => {
+        if (!cancelled && sessionChanged) {
+          setMessages([]);
+          setPaused(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, busy, clearSessionMessages, closePreview, setMessages]);
 
   const reloadSettings = () =>
     getSettings().then((s) => {
@@ -78,7 +169,7 @@ export function ChatPage() {
     });
 
   const reloadGoal = useCallback(async () => {
-    const sid = sessionId;
+    const sid = activeSessionIdRef.current || sessionId;
     if (!sid) {
       setSessionGoal(null);
       setGoalStatus("");
@@ -132,64 +223,135 @@ export function ChatPage() {
 
   const appendAgentEvent = useCallback(
     (ev: AgentEvent) => {
-      setMessages((prev) => [...prev, { kind: "agent", id: nextItemId("agent"), event: ev }]);
+      setMessages((prev) => {
+        if (ev.type === "thought_delta") {
+          const last = prev[prev.length - 1];
+          if (last?.kind === "agent" && last.event.type === "thought_delta") {
+            return [
+              ...prev.slice(0, -1),
+              {
+                ...last,
+                event: {
+                  ...last.event,
+                  content: String(last.event.content || "") + String(ev.content || ""),
+                  metadata: ev.metadata ?? last.event.metadata,
+                },
+                at: Date.now(),
+              },
+            ];
+          }
+          return [
+            ...prev,
+            {
+              kind: "agent",
+              id: nextItemId("stream"),
+              event: {
+                type: "thought_delta",
+                content: String(ev.content || ""),
+                metadata: ev.metadata || {},
+              },
+              at: Date.now(),
+            },
+          ];
+        }
+        if (ev.type === "thought") {
+          const last = prev[prev.length - 1];
+          if (last?.kind === "agent" && last.event.type === "thought_delta") {
+            return [
+              ...prev.slice(0, -1),
+              { kind: "agent", id: nextItemId("agent"), event: ev, at: Date.now() },
+            ];
+          }
+        }
+        return [
+          ...prev,
+          { kind: "agent", id: nextItemId("agent"), event: ev, at: Date.now() },
+        ];
+      });
       handleAgentEvent(ev);
       if (ev.type === "goal_status" || ev.type === "goal_resume") {
         void reloadGoal();
       }
     },
-    [handleAgentEvent, reloadGoal]
+    [handleAgentEvent, reloadGoal, setMessages]
   );
 
-  const consumeStream = async (gen: AsyncGenerator<{ event: string; data: unknown }>) => {
-    for await (const frame of gen) {
-      if (frame.event === "session") {
-        const data = frame.data as { session_id?: string };
-        if (data.session_id) {
-          activeSessionIdRef.current = data.session_id;
-          setSessionId(data.session_id);
+  const consumeStream = async (
+    gen: AsyncGenerator<{ event: string; data: unknown }>,
+    reloadGoalAfterSession = false
+  ) => {
+    try {
+      for await (const frame of gen) {
+        if (frame.event === "session") {
+          const data = frame.data as { session_id?: string };
+          if (data.session_id) {
+            migratePendingMessages(data.session_id);
+            activeSessionIdRef.current = data.session_id;
+            setSessionId(data.session_id);
+            if (reloadGoalAfterSession) {
+              void reloadGoal();
+            }
+          }
+          continue;
         }
-        continue;
+        if (frame.event === "paused") {
+          setPaused(frame.data as PausedPayload);
+          setBusy(false);
+          break;
+        }
+        if (frame.event === "done") break;
+        const ev = frame.data as AgentEvent;
+        if (ev?.type) {
+          appendAgentEvent(ev);
+        }
       }
-      if (frame.event === "paused") {
-        setPaused(frame.data as PausedPayload);
-        setBusy(false);
-        break;
+    } catch (e) {
+      const err = e as Error;
+      if (err.name !== "AbortError") {
+        appendAgentEvent({ type: "error", content: String(err) });
       }
-      if (frame.event === "done") break;
-      const ev = frame.data as AgentEvent;
-      if (ev?.type) {
-        appendAgentEvent(ev);
-      }
+    } finally {
+      streamAbortRef.current = null;
+      setBusy(false);
     }
   };
 
   const send = async () => {
     const text = input.trim();
     if (!text || busy) return;
+    const useGoalMode = chatMode === "goal";
     setInput("");
     setBusy(true);
     setPaused(null);
     setAttachMsg("");
-    setMessages((prev) => [...prev, { kind: "user", id: nextItemId("user"), content: text }]);
+    // New task must not reuse a previous session's backend memory.
+    const streamSessionId = sessionId;
+    setMessages((prev) => [
+      ...prev,
+      { kind: "user", id: nextItemId("user"), content: text, at: Date.now() },
+    ]);
+    streamAbortRef.current?.abort();
+    const abort = new AbortController();
+    streamAbortRef.current = abort;
     try {
       await consumeStream(
-        streamChat({
-          message: text,
-          session_id: sessionId,
-          model: model || null,
-          prompt_profile: "default",
-          goal_mode: chatMode === "goal",
-          plan_mode: planMode,
-        })
+        streamChat(
+          {
+            message: text,
+            session_id: streamSessionId,
+            model: model || null,
+            prompt_profile: "default",
+            goal_mode: useGoalMode,
+            plan_mode: planMode,
+          },
+          abort.signal
+        ),
+        useGoalMode
       );
-      setChatMode("auto");
       setPlanMode(false);
       await reloadGoal();
     } catch (e) {
       appendAgentEvent({ type: "error", content: String(e) });
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -198,25 +360,30 @@ export function ChatPage() {
     if (!sid) return;
     setBusy(true);
     setPaused(null);
+    streamAbortRef.current?.abort();
+    const abort = new AbortController();
+    streamAbortRef.current = abort;
     try {
       await consumeStream(
-        streamResume({
-          session_id: sid,
-          approved: body.approved,
-          answer: body.answer,
-        })
+        streamResume(
+          {
+            session_id: sid,
+            approved: body.approved,
+            answer: body.answer,
+          },
+          abort.signal
+        )
       );
       await reloadGoal();
     } catch (e) {
       appendAgentEvent({ type: "error", content: String(e) });
-    } finally {
-      setBusy(false);
     }
   };
 
   const onCancel = async () => {
     const sid = activeSessionIdRef.current || sessionId;
     if (!sid || !busy) return;
+    streamAbortRef.current?.abort();
     try {
       await cancelChat(sid);
     } catch (e) {
@@ -228,11 +395,11 @@ export function ChatPage() {
   const previewOpen = target !== null;
   const goalForSession =
     sessionGoal && sessionId && sessionGoal.session_id === sessionId ? sessionGoal : null;
-  const showGoalBar = Boolean(sessionId && (busy || goalForSession));
+  const showGoalBar = Boolean(chatMode === "goal" || goalForSession || (busy && sessionId));
 
   return (
-    <div className="flex flex-1 min-h-0 h-full">
-      <div className="flex flex-col flex-1 min-w-0 min-h-0">
+    <div className="flex flex-1 min-h-0 h-full overflow-hidden">
+      <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
         {showGoalBar && (
           <GoalBar
             goal={goalForSession}
@@ -244,27 +411,29 @@ export function ChatPage() {
           />
         )}
 
-        {empty && (
-          <div className="flex-1 flex flex-col items-center justify-center px-8 overflow-y-auto min-h-0">
-            <OrionPlanetHero className="mb-6 opacity-90" />
-            <h1 className="text-2xl font-semibold mb-2">连接一切，无所不能</h1>
-            <p className="text-muted text-sm mb-8">Orion Agent 桌面助手</p>
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {empty ? (
+            <div className="flex-1 flex flex-col items-center justify-center px-8 overflow-y-auto min-h-0">
+              <OrionPlanetHero className="mb-6 opacity-90" />
+              <h1 className="text-2xl font-semibold mb-2">连接一切，无所不能</h1>
+              <p className="text-muted text-sm mb-8">Orion Agent 桌面助手</p>
 
-            <div className="flex flex-wrap gap-2 justify-center max-w-2xl mb-8">
-              {CHIPS.map((c) => (
-                <button
-                  key={c}
-                  onClick={() => setInput(c)}
-                  className="px-3 py-1.5 text-sm rounded-full border border-border bg-white hover:bg-gray-50"
-                >
-                  {c}
-                </button>
-              ))}
+              <div className="flex flex-wrap gap-2 justify-center max-w-2xl mb-8">
+                {CHIPS.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setInput(c)}
+                    className="px-3 py-1.5 text-sm rounded-full border border-border bg-white hover:bg-gray-50"
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
-
-        {!empty && <ChatMessageList items={messages} />}
+          ) : (
+            <ChatMessageList items={messages} streamBusy={busy} />
+          )}
+        </div>
 
         {attachMsg && (
           <div className="px-4 py-1 text-xs text-muted text-center shrink-0">{attachMsg}</div>
@@ -291,6 +460,7 @@ export function ChatPage() {
           sessionId={sessionId}
           onSessionNeeded={ensureSession}
           onAttach={(count) => setAttachMsg(`已附加 ${count} 个文件`)}
+          compact={previewOpen}
         />
       </div>
 

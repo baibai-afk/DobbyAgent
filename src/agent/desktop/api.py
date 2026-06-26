@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -30,12 +30,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    @app.get("/api/health")
+    @app.api_route("/api/health", methods=["GET", "HEAD"])
     def health() -> dict[str, str]:
         return {"status": "ok", "app": APP_NAME}
 
     @app.post("/api/chat/stream")
-    async def chat_stream(body: ChatStreamRequest) -> StreamingResponse:
+    async def chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
         if not body.message.strip() and not body.resume:
             raise HTTPException(status_code=400, detail="message is required")
         try:
@@ -55,6 +55,9 @@ def create_app() -> FastAPI:
                 prepare_turn_goal(runtime.memory, goal)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            from agent.session_store import save_session
+
+            save_session(runtime.memory, force=True)
 
         return StreamingResponse(
             stream_agent_events(
@@ -63,6 +66,7 @@ def create_app() -> FastAPI:
                 resume=body.resume,
                 goal_mode=turn_goal_mode,
                 plan_mode=turn_plan_mode,
+                disconnect=request.is_disconnected,
             ),
             media_type="text/event-stream",
             headers={
@@ -73,7 +77,7 @@ def create_app() -> FastAPI:
         )
 
     @app.post("/api/chat/resume")
-    async def chat_resume(body: ChatResumeRequest) -> StreamingResponse:
+    async def chat_resume(body: ChatResumeRequest, request: Request) -> StreamingResponse:
         try:
             runtime = resume_session(
                 session_id=body.session_id,
@@ -94,6 +98,7 @@ def create_app() -> FastAPI:
                 runtime=runtime,
                 resume=True,
                 goal_mode=resume_goal_mode,
+                disconnect=request.is_disconnected,
             ),
             media_type="text/event-stream",
             headers={

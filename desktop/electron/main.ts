@@ -7,12 +7,24 @@ import * as http from "http";
 const API_HOST = process.env.DESKTOP_API_HOST || "127.0.0.1";
 const API_PORT = Number(process.env.DESKTOP_API_PORT || 8770);
 const API_URL = `http://${API_HOST}:${API_PORT}`;
+const VITE_DEV_URL = process.env.VITE_DEV_URL || "http://localhost:5173";
 
 let mainWindow: BrowserWindow | null = null;
 let apiProcess: ChildProcess | null = null;
 
+function desktopRoot(): string {
+  return path.resolve(__dirname, "..");
+}
+
 function repoRoot(): string {
-  return path.resolve(__dirname, "..", "..");
+  return path.resolve(desktopRoot(), "..");
+}
+
+function isDevMode(): boolean {
+  const flag = process.env.VITE_DEV;
+  if (flag === "0" || flag === "false") return false;
+  if (flag === "1" || flag === "true") return true;
+  return !app.isPackaged;
 }
 
 function pythonCommand(): string {
@@ -27,7 +39,7 @@ function pythonCommand(): string {
 }
 
 function startApi(): void {
-  if (process.env.VITE_DEV && process.env.SKIP_API_SPAWN === "1") return;
+  if (isDevMode() && process.env.SKIP_API_SPAWN === "1") return;
   const py = pythonCommand();
   apiProcess = spawn(py, ["-m", "agent.desktop.serve"], {
     cwd: repoRoot(),
@@ -63,13 +75,35 @@ function waitForHealth(timeoutMs = 30000): Promise<void> {
   });
 }
 
+function productionIndexPath(): string {
+  return path.join(desktopRoot(), "frontend", "dist", "index.html");
+}
+
+async function loadMainWindowContent(win: BrowserWindow): Promise<void> {
+  if (isDevMode()) {
+    await win.loadURL(VITE_DEV_URL);
+    if (process.env.DESKTOP_DEVTOOLS === "1") {
+      win.webContents.openDevTools({ mode: "right" });
+    }
+    return;
+  }
+
+  const indexPath = productionIndexPath();
+  if (!fs.existsSync(indexPath)) {
+    throw new Error(
+      `Missing UI build at ${indexPath}. Run "npm run build:ui" from the desktop folder.`
+    );
+  }
+  await win.loadFile(indexPath);
+}
+
 async function createWindow(): Promise<void> {
-  if (!process.env.VITE_DEV) {
+  if (!isDevMode()) {
     startApi();
     await waitForHealth();
   }
 
-  const iconPath = path.join(__dirname, "..", "frontend", "public", "favicon.ico");
+  const iconPath = path.join(desktopRoot(), "frontend", "public", "favicon.ico");
   const windowIcon = fs.existsSync(iconPath) ? iconPath : undefined;
 
   mainWindow = new BrowserWindow({
@@ -79,6 +113,8 @@ async function createWindow(): Promise<void> {
     minHeight: 640,
     title: "Orion Agent",
     icon: windowIcon,
+    show: false,
+    backgroundColor: "#f8fafc",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -87,12 +123,28 @@ async function createWindow(): Promise<void> {
     },
   });
 
-  const devUrl = process.env.VITE_DEV ? "http://localhost:5173" : null;
-  if (devUrl) {
-    await mainWindow.loadURL(devUrl);
-    mainWindow.webContents.openDevTools({ mode: "detach" });
-  } else {
-    await mainWindow.loadFile(path.join(__dirname, "..", "frontend", "dist", "index.html"));
+  mainWindow.once("ready-to-show", () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => {
+    console.error(`Failed to load ${url}: ${code} ${description}`);
+  });
+
+  try {
+    await loadMainWindowContent(mainWindow);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(message);
+    await mainWindow.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(
+        `<body style="font-family:system-ui;padding:24px;line-height:1.5">` +
+          `<h2>Orion Agent failed to start</h2><pre>${message}</pre>` +
+          `<p>Dev: run <code>npm run dev</code> from the desktop folder.</p></body>`
+      )}`
+    );
+    mainWindow.show();
   }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -123,7 +175,9 @@ app.whenReady().then(() => {
       await shell.openExternal(url.trim());
     }
   });
-  void createWindow();
+  void createWindow().catch((err) => {
+    console.error("createWindow failed:", err);
+  });
 });
 
 app.on("window-all-closed", () => {
@@ -134,5 +188,9 @@ app.on("window-all-closed", () => {
 app.on("before-quit", () => stopApi());
 
 app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+  if (BrowserWindow.getAllWindows().length === 0 && mainWindow === null) {
+    void createWindow().catch((err) => {
+      console.error("createWindow failed:", err);
+    });
+  }
 });

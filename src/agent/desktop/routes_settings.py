@@ -38,6 +38,8 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         updates["default_model"] = body.default_model
     if body.workspace_root:
         updates["workspace_root"] = body.workspace_root
+    if body.shell_timeout is not None:
+        updates["shell_timeout"] = body.shell_timeout
     if body.custom_models is not None:
         updates["custom_models"] = body.custom_models
     if body.add_custom_model:

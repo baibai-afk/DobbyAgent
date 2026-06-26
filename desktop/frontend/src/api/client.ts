@@ -115,6 +115,19 @@ export async function listSessions(limit = 20) {
   );
 }
 
+export async function getSessionDetail(sessionId: string) {
+  return request<{
+    session_id: string;
+    title: string;
+    turns: Array<{
+      role: "user" | "agent";
+      content: string;
+      events?: AgentEvent[];
+    }>;
+    events: AgentEvent[];
+  }>(`/api/sessions/${sessionId}`);
+}
+
 export async function createDraftSession(title: string) {
   return request<{ session_id: string; title: string }>("/api/sessions/draft", {
     method: "POST",
@@ -331,19 +344,23 @@ export async function cancelChat(sessionId: string) {
   });
 }
 
-export async function* streamChat(body: {
-  message: string;
-  session_id?: string | null;
-  model?: string | null;
-  prompt_profile?: string | null;
-  resume?: boolean;
-  goal_mode?: boolean;
-  plan_mode?: boolean;
-}): AsyncGenerator<{ event: string; data: unknown }> {
+export async function* streamChat(
+  body: {
+    message: string;
+    session_id?: string | null;
+    model?: string | null;
+    prompt_profile?: string | null;
+    resume?: boolean;
+    goal_mode?: boolean;
+    plan_mode?: boolean;
+  },
+  signal?: AbortSignal
+): AsyncGenerator<{ event: string; data: unknown }> {
   const res = await fetch(`${apiBase()}/api/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
 
@@ -380,15 +397,19 @@ export async function* streamChat(body: {
   }
 }
 
-export async function* streamResume(body: {
-  session_id: string;
-  approved?: boolean;
-  answer?: string;
-}): AsyncGenerator<{ event: string; data: unknown }> {
+export async function* streamResume(
+  body: {
+    session_id: string;
+    approved?: boolean;
+    answer?: string;
+  },
+  signal?: AbortSignal
+): AsyncGenerator<{ event: string; data: unknown }> {
   const res = await fetch(`${apiBase()}/api/chat/resume`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok || !res.body) throw new Error(await res.text());
 

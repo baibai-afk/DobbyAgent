@@ -1,13 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { AgentEvent, PausedPayload } from "../api/client";
 import { SubagentSpawnCard, type SubagentCardState } from "./SubagentSpawnCard";
 
 export type ChatItem =
-  | { kind: "user"; id: string; content: string }
-  | { kind: "agent"; id: string; event: AgentEvent };
+  | { kind: "user"; id: string; content: string; at: number }
+  | { kind: "agent"; id: string; event: AgentEvent; at: number };
 
 const TYPE_LABEL: Record<string, string> = {
   thought: "思考",
+  thought_delta: "思考中",
   tool_call: "工具",
   tool_result: "结果",
   final: "完成",
@@ -24,11 +26,14 @@ const TYPE_LABEL: Record<string, string> = {
 
 const SPAWN_TOOLS = new Set(["spawn_subagent", "spawn_subagents"]);
 
-const HIDDEN_EVENT_TYPES = new Set([
+const HIDDEN_EVENT_TYPES = new Set(["usage", "checkpoint", "approval_required"]);
+
+const COLLAPSIBLE_EVENT_TYPES = new Set([
+  "thought",
   "thought_delta",
-  "usage",
-  "checkpoint",
-  "approval_required",
+  "tool_call",
+  "tool_result",
+  "status",
 ]);
 
 const ROLE_DESCRIPTIONS: Record<string, string> = {
@@ -253,7 +258,7 @@ function buildTimeline(items: ChatItem[]): {
 
     applySubagentEvent(cards, item.event, inserted, render);
 
-    if (!shouldSkipEvent(item.event)) {
+    if (!shouldSkipAgentEvent(item.event)) {
       render.push({ type: "agent", id: item.id, event: item.event });
     }
   }
@@ -261,7 +266,7 @@ function buildTimeline(items: ChatItem[]): {
   return { render, cards };
 }
 
-function shouldSkipEvent(ev: AgentEvent): boolean {
+export function shouldSkipAgentEvent(ev: AgentEvent): boolean {
   if (HIDDEN_EVENT_TYPES.has(ev.type)) return true;
   if (ev.type === "subagent_start" || ev.type === "subagent_done" || ev.type === "subagent_step") {
     return true;
@@ -269,6 +274,31 @@ function shouldSkipEvent(ev: AgentEvent): boolean {
   if (ev.type === "tool_call" && SPAWN_TOOLS.has(ev.content)) return true;
   if (ev.type === "plan") return true;
   return false;
+}
+
+function formatDurationMs(ms: number): string {
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function collapseSummary(ev: AgentEvent, durationMs?: number): string {
+  const duration = durationMs !== undefined ? formatDurationMs(durationMs) : "";
+  switch (ev.type) {
+    case "thought":
+    case "thought_delta":
+      return duration ? `思考 ${duration}` : "思考";
+    case "tool_call":
+      return `调用 ${ev.content || "工具"}`;
+    case "tool_result": {
+      const ok = ev.metadata?.success !== false;
+      const tool = String(ev.metadata?.tool || ev.content || "工具").split("\n")[0];
+      return ok ? `结果 · ${tool}` : `失败 · ${tool}`;
+    }
+    case "status":
+      return ev.content ? `状态 · ${String(ev.content).slice(0, 48)}` : "状态";
+    default:
+      return TYPE_LABEL[ev.type] || ev.type;
+  }
 }
 
 function UserMessageBubble({ content }: { content: string }) {
@@ -281,7 +311,34 @@ function UserMessageBubble({ content }: { content: string }) {
   );
 }
 
-function AgentEventBubble({ ev }: { ev: AgentEvent }) {
+function AgentEventBubble({
+  ev,
+  collapsed,
+  summary,
+  expanded,
+  onToggle,
+  streaming = false,
+}: {
+  ev: AgentEvent;
+  collapsed: boolean;
+  summary: string;
+  expanded: boolean;
+  onToggle: () => void;
+  streaming?: boolean;
+}) {
+  if (collapsed && !expanded) {
+    return (
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex items-center gap-1.5 text-xs text-muted hover:text-gray-700 px-2 py-1 rounded-lg hover:bg-gray-50 w-full text-left"
+      >
+        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+        <span>{summary}</span>
+      </button>
+    );
+  }
+
   return (
     <div
       className={`rounded-xl border border-border bg-white p-3 text-sm ${
@@ -294,19 +351,146 @@ function AgentEventBubble({ ev }: { ev: AgentEvent }) {
           : ""
       }`}
     >
-      <div className="text-xs text-muted mb-1">{TYPE_LABEL[ev.type] || ev.type}</div>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <div className="text-xs text-muted flex items-center gap-1.5">
+          {streaming && (
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+          )}
+          {TYPE_LABEL[ev.type] || ev.type}
+        </div>
+        {COLLAPSIBLE_EVENT_TYPES.has(ev.type) && !streaming && (
+          <button
+            type="button"
+            onClick={onToggle}
+            className="text-xs text-muted hover:text-gray-700 flex items-center gap-0.5"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+            收起
+          </button>
+        )}
+      </div>
       <pre className="whitespace-pre-wrap font-sans m-0">{String(ev.content ?? "")}</pre>
     </div>
   );
 }
 
-export function ChatMessageList({ items }: { items: ChatItem[] }) {
+function StreamActivityRow({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted px-2 py-1">
+      <span className="inline-flex gap-1">
+        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:0ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:150ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:300ms]" />
+      </span>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function lastVisibleAgentItem(items: ChatItem[]): ChatItem | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item.kind === "agent" && !shouldSkipAgentEvent(item.event)) return item;
+  }
+  return null;
+}
+
+function shouldShowStartupPulse(items: ChatItem[], streamBusy: boolean): boolean {
+  if (!streamBusy || !items.length) return false;
+  let lastUserIndex = -1;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].kind === "user") {
+      lastUserIndex = i;
+      break;
+    }
+  }
+  if (lastUserIndex < 0) return false;
+  for (let i = lastUserIndex + 1; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.kind === "agent" && !shouldSkipAgentEvent(item.event)) return false;
+  }
+  return true;
+}
+
+function buildAgentTimestamps(items: ChatItem[]): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind === "agent") {
+      times.set(item.id, item.at);
+    }
+  }
+  return times;
+}
+
+function agentDurationMs(
+  id: string,
+  items: ChatItem[],
+  times: Map<string, number>,
+  streamBusy: boolean
+): number | undefined {
+  const start = times.get(id);
+  if (start === undefined) return undefined;
+  let end: number | undefined;
+  let seen = false;
+  for (const item of items) {
+    if (item.kind !== "agent" || shouldSkipAgentEvent(item.event)) continue;
+    if (item.id === id) {
+      seen = true;
+      continue;
+    }
+    if (seen) {
+      end = item.at;
+      break;
+    }
+  }
+  if (end === undefined) {
+    if (streamBusy) return undefined;
+    end = start;
+  }
+  return Math.max(0, end - start);
+}
+
+export function ChatMessageList({
+  items,
+  streamBusy = false,
+}: {
+  items: ChatItem[];
+  streamBusy?: boolean;
+}) {
   const { render, cards } = useMemo(() => buildTimeline(items), [items]);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const agentTimes = useMemo(() => buildAgentTimestamps(items), [items]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const lastVisibleAgentId = useMemo(() => lastVisibleAgentItem(items)?.id ?? null, [items]);
+  const showStartupPulse = useMemo(
+    () => shouldShowStartupPulse(items, streamBusy),
+    [items, streamBusy]
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !items.length) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom || streamBusy) {
+      bottomRef.current?.scrollIntoView({ behavior: streamBusy ? "auto" : "smooth" });
+    }
+  }, [items, streamBusy, render.length]);
 
   if (!items.length) return null;
 
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">
+    <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-3">
       {render.map((node) => {
         if (node.type === "user") {
           return <UserMessageBubble key={node.id} content={node.content} />;
@@ -316,8 +500,26 @@ export function ChatMessageList({ items }: { items: ChatItem[] }) {
           if (!card) return null;
           return <SubagentSpawnCard key={`card-${node.cardKey}`} card={card} />;
         }
-        return <AgentEventBubble key={node.id} ev={node.event} />;
+        const ev = node.event;
+        const collapsible = COLLAPSIBLE_EVENT_TYPES.has(ev.type);
+        const isActive = streamBusy && node.id === lastVisibleAgentId;
+        const collapsed = collapsible && !isActive;
+        const durationMs = agentDurationMs(node.id, items, agentTimes, streamBusy);
+        const streaming = streamBusy && isActive && ev.type === "thought_delta";
+        return (
+          <AgentEventBubble
+            key={node.id}
+            ev={ev}
+            collapsed={collapsed}
+            summary={collapseSummary(ev, durationMs)}
+            expanded={expandedIds.has(node.id)}
+            onToggle={() => toggleExpanded(node.id)}
+            streaming={streaming}
+          />
+        );
       })}
+      {showStartupPulse && <StreamActivityRow label="Agent 正在启动…" />}
+      <div ref={bottomRef} className="h-px shrink-0" aria-hidden />
     </div>
   );
 }
@@ -328,6 +530,7 @@ export function ChatStream({ events }: { events: AgentEvent[] }) {
     kind: "agent",
     id: `agent-${i}`,
     event,
+    at: Date.now(),
   }));
   return <ChatMessageList items={items} />;
 }

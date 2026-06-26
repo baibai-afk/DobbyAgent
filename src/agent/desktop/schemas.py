@@ -72,6 +72,7 @@ class SettingsPatchRequest(BaseModel):
     deepseek_api_key: str | None = None
     default_model: str | None = None
     workspace_root: str | None = None
+    shell_timeout: int | None = None
     custom_models: list[dict[str, Any] | str] | None = None
     add_custom_model: str | None = None
     add_custom_model_entry: dict[str, Any] | None = None

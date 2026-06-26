@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     goal_blocker_threshold: int = 3
 
     multi_agent_enabled: bool = True
-    subagent_max_steps: int = 10
+    subagent_max_steps: int = 25
     subagent_max_depth: int = 2
     subagent_max_parallel: int = 3
     multi_agent_bus_enabled: bool = False
@@ -253,6 +253,7 @@ class Settings(BaseSettings):
             "default_model": self.default_model,
             "workspace_root": str(self.workspace_root),
             "max_steps": self.max_steps,
+            "shell_timeout": self.shell_timeout,
         }
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -283,6 +284,7 @@ class Settings(BaseSettings):
             "default_model": self.default_model,
             "workspace_root": str(self.resolve_workspace()),
             "max_steps": self.max_steps,
+            "shell_timeout": self.shell_timeout,
             "models": AVAILABLE_MODELS,
             "require_tool_approval": self.require_tool_approval,
             "docker_enabled": self.docker_enabled,
@@ -388,10 +390,14 @@ def _merge_stored_settings(settings: Settings) -> Settings:
         "deepseek_api_key",
         "default_model",
         "max_steps",
+        "shell_timeout",
     ):
         value = stored.get(field)
         if value is not None and value != "":
-            updates[field] = value
+            if field in {"max_steps", "shell_timeout"}:
+                updates[field] = int(value)
+            else:
+                updates[field] = value
 
     workspace = stored.get("workspace_root")
     if workspace:
@@ -447,6 +453,12 @@ def update_settings(updates: dict[str, Any]) -> Settings:
     if "max_steps" in updates and updates["max_steps"] is not None:
         data["max_steps"] = int(updates["max_steps"])
 
+    if "shell_timeout" in updates and updates["shell_timeout"] is not None:
+        timeout = int(updates["shell_timeout"])
+        if timeout < 1 or timeout > 3600:
+            raise ValueError("shell_timeout must be between 1 and 3600 seconds")
+        data["shell_timeout"] = timeout
+
     if "custom_models" in updates and updates["custom_models"] is not None:
         existing = get_custom_models()
         data["custom_models"] = merge_custom_models_patch(existing, updates["custom_models"])
@@ -468,11 +480,34 @@ def update_settings(updates: dict[str, Any]) -> Settings:
     save_stored_settings(data, workspace=workspace)
 
     bootstrap = load_stored_settings()
-    bootstrap["workspace_root"] = str(workspace)
+    for key in (
+        "openai_api_key",
+        "anthropic_api_key",
+        "deepseek_api_key",
+        "default_model",
+        "max_steps",
+        "shell_timeout",
+        "workspace_root",
+    ):
+        if key in data:
+            bootstrap[key] = data[key]
     save_stored_settings(bootstrap, workspace=Path.cwd())
 
     _settings = None
     merged = _merge_stored_settings(Settings())
+    inline_updates: dict[str, Any] = {}
+    if "shell_timeout" in updates and updates["shell_timeout"] is not None:
+        inline_updates["shell_timeout"] = int(updates["shell_timeout"])
+    if "max_steps" in updates and updates["max_steps"] is not None:
+        inline_updates["max_steps"] = int(updates["max_steps"])
+    if inline_updates:
+        merged = merged.model_copy(update=inline_updates)
     merged.apply_api_keys()
+    try:
+        from agent.env_sync import sync_env_file
+
+        sync_env_file(merged, env_path=Path.cwd() / ".env")
+    except OSError:
+        pass
     _settings = merged
     return _settings

@@ -4,7 +4,7 @@ import asyncio
 import json
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 
 from agent.interaction import apply_answer, apply_approval
 from agent.loop import AgentLoop, event_to_sse
@@ -113,6 +113,7 @@ async def stream_agent_events(
     resume: bool = False,
     goal_mode: bool = False,
     plan_mode: bool = False,
+    disconnect: Callable[[], Awaitable[bool]] | None = None,
 ) -> Any:
     queue: asyncio.Queue[AgentEvent | None | dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_event_loop()
@@ -154,10 +155,6 @@ async def stream_agent_events(
                         }
                         asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
                         break
-            if goal_mode and not paused_mid_stream:
-                from agent.desktop.routes_goal import finalize_turn_goal
-
-                finalize_turn_goal(runtime.memory)
             save_session(runtime.memory, force=True)
         except Exception as exc:
             err = AgentEvent(type="error", content=str(exc), metadata={})
@@ -170,8 +167,17 @@ async def stream_agent_events(
 
     threading.Thread(target=worker, daemon=True).start()
 
+    session_id = runtime.memory.session_id or ""
     while True:
-        item = await queue.get()
+        if disconnect is not None and await disconnect():
+            try:
+                cancel_session(session_id=session_id)
+            except ValueError:
+                pass
+        try:
+            item = await asyncio.wait_for(queue.get(), timeout=0.15)
+        except asyncio.TimeoutError:
+            continue
         if item is None:
             yield "event: done\ndata: {}\n\n"
             break

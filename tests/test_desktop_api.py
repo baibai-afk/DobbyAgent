@@ -24,6 +24,10 @@ class TestDesktopApi(unittest.TestCase):
         data = res.json()
         self.assertEqual(data["status"], "ok")
 
+    def test_health_head(self) -> None:
+        res = self.client.head("/api/health")
+        self.assertEqual(res.status_code, 200)
+
     def test_list_skills(self) -> None:
         with patch("agent.desktop.routes_skills.load_skill_rows", return_value=[]):
             res = self.client.get("/api/skills")
@@ -191,6 +195,24 @@ class TestDesktopApi(unittest.TestCase):
             self.assertEqual(data["workspace_root"], resolved)
             self.assertIn(resolved, data.get("recent_workspaces", []))
 
+    def test_patch_shell_timeout(self) -> None:
+        res = self.client.patch("/api/settings", json={"shell_timeout": 120})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["shell_timeout"], 120)
+
+    def test_patch_shell_timeout_rejects_invalid(self) -> None:
+        res = self.client.patch("/api/settings", json={"shell_timeout": 0})
+        self.assertEqual(res.status_code, 400)
+
+    def test_patch_shell_timeout_persists_after_reload(self) -> None:
+        res = self.client.patch("/api/settings", json={"shell_timeout": 180})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["shell_timeout"], 180)
+        from agent.config import get_settings, reset_settings
+
+        reset_settings()
+        self.assertEqual(get_settings().shell_timeout, 180)
+
     def test_session_attach(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             file_path = Path(tmp) / "note.txt"
@@ -241,15 +263,52 @@ class TestDesktopApi(unittest.TestCase):
             with patch("agent.desktop.chat.build_agent_registry"):
                 with patch("agent.desktop.chat.new_session_id", return_value="sess-goal"):
                     with patch("agent.desktop.api.prepare_turn_goal") as mock_prepare:
-                        with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
-                            res = self.client.post(
-                                "/api/chat/stream",
-                                json={"message": "fix CI pipeline", "goal_mode": True},
-                            )
+                        res = self.client.post(
+                            "/api/chat/stream",
+                            json={"message": "fix CI pipeline", "goal_mode": True},
+                        )
         self.assertEqual(res.status_code, 200)
         mock_prepare.assert_called_once()
-        mock_finalize.assert_called_once()
         self.assertIn("final", res.text)
+
+    def test_chat_stream_goal_mode_keeps_goal_after_stream(self) -> None:
+        from agent.goal.models import GoalState, SessionGoal
+        from agent.memory import AgentEvent
+
+        goal = SessionGoal(
+            session_id="sess-goal-keep",
+            description="fix CI pipeline",
+            state=GoalState.Active,
+        )
+
+        def fake_stream(goal_text, memory=None, *, resume=False, plan_mode=False):
+            assert memory is not None
+            memory.messages.append({"role": "user", "content": goal_text})
+            memory.events.append(AgentEvent(type="final", content="done", metadata={}))
+            yield AgentEvent(type="final", content="done", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            mock_loop_cls.return_value.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-goal-keep"):
+                    with patch("agent.desktop.api.prepare_turn_goal") as mock_prepare:
+                        def start_goal(memory, message):
+                            memory.session_goal = goal
+                            return "Goal started"
+
+                        mock_prepare.side_effect = start_goal
+                        res = self.client.post(
+                            "/api/chat/stream",
+                            json={"message": "fix CI pipeline", "goal_mode": True},
+                        )
+                        runtime = __import__(
+                            "agent.desktop.chat", fromlist=["get_runtime"]
+                        ).get_runtime("sess-goal-keep")
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNotNone(runtime)
+        assert runtime is not None
+        self.assertIsNotNone(runtime.memory.session_goal)
+        self.assertEqual(runtime.memory.session_goal.description, "fix CI pipeline")
 
     def test_chat_stream_goal_mode_not_finalized_on_pause(self) -> None:
         from agent.memory import AgentEvent, PendingInteraction
@@ -272,14 +331,12 @@ class TestDesktopApi(unittest.TestCase):
             with patch("agent.desktop.chat.build_agent_registry"):
                 with patch("agent.desktop.chat.new_session_id", return_value="sess-goal-pause"):
                     with patch("agent.desktop.api.prepare_turn_goal"):
-                        with patch("agent.desktop.routes_goal.finalize_turn_goal") as mock_finalize:
-                            res = self.client.post(
-                                "/api/chat/stream",
-                                json={"message": "run bash", "goal_mode": True},
-                            )
+                        res = self.client.post(
+                            "/api/chat/stream",
+                            json={"message": "run bash", "goal_mode": True},
+                        )
         self.assertEqual(res.status_code, 200)
         self.assertIn("paused", res.text)
-        mock_finalize.assert_not_called()
 
     def test_prepare_turn_goal_cancels_existing(self) -> None:
         from agent.desktop.routes_goal import prepare_turn_goal

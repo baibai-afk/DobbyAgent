@@ -319,6 +319,9 @@ def load_session(session_id: str) -> TaskMemory | None:
                 (session_id,),
             )
         ]
+        from agent.context import repair_tool_call_messages
+
+        messages = repair_tool_call_messages(messages)
         events = [
             AgentEvent(
                 type=r["type"],
@@ -500,9 +503,14 @@ def get_session_detail(session_id: str) -> dict[str, Any] | None:
         if i < len(agent_event_groups):
             group = agent_event_groups[i]
             final = next((e for e in reversed(group) if e.type == "final"), None)
-            answer = final.content if final else (
-                next((e.content for e in reversed(group) if e.type == "error"), "Task incomplete")
-            )
+            if final:
+                answer = final.content
+            else:
+                answer = (
+                    next((e.content for e in reversed(group) if e.type == "error"), None)
+                    or next((e.content for e in reversed(group) if e.type == "step_limit"), None)
+                    or next((e.content for e in reversed(group) if e.type == "interrupted"), None)
+                )
             turns.append(
                 {
                     "role": "agent",

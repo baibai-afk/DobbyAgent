@@ -28,7 +28,7 @@ const NAV = [
 
 export function Sidebar() {
   const navigate = useNavigate();
-  const { sessionId, setSessionId } = useChatContext();
+  const { sessionId, setSessionId, clearSessionMessages } = useChatContext();
   const [recent, setRecent] = useState<Array<{ id: string; title: string }>>([]);
   const [query, setQuery] = useState("");
 
@@ -42,6 +42,7 @@ export function Sidebar() {
   }, [sessionId]);
 
   const onNewTask = () => {
+    clearSessionMessages(null);
     setSessionId(null);
     navigate("/");
   };

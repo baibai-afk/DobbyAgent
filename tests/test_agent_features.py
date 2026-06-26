@@ -167,6 +167,11 @@ class TestSessionStore(unittest.TestCase):
         assert loaded is not None
         self.assertEqual(loaded.loaded_skills, ["demo", "deploy"])
 
+    def test_infer_final_answer_falls_back_to_thought(self) -> None:
+        mem = TaskMemory()
+        mem.record_event(AgentEvent(type="thought", content="Research complete: 3 files found"))
+        self.assertEqual(mem.infer_final_answer(), "Research complete: 3 files found")
+
     def test_session_goal_roundtrip(self):
         from agent.goal.models import SessionGoal
 

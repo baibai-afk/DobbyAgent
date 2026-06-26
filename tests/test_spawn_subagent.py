@@ -34,6 +34,21 @@ class TestSpawnSubagent(unittest.TestCase):
         self.assertTrue(any(e.type == "subagent_done" for e in parent.events))
 
     @patch("agent.loop.AgentLoop")
+    def test_run_subagent_infers_summary_from_thought(self, mock_loop_cls):
+        def fake_stream(goal, mem, resume=False):
+            mem.record_event(AgentEvent(type="thought", content="Found loop.py at src/agent/loop.py"))
+            yield AgentEvent(type="thought", content="Found loop.py at src/agent/loop.py")
+
+        mock_loop = MagicMock()
+        mock_loop.run_subagent_stream.side_effect = fake_stream
+        mock_loop_cls.return_value = mock_loop
+
+        parent = TaskMemory()
+        result = run_subagent(task="Find loop.py", role="explorer", parent_memory=parent)
+        self.assertTrue(result.success)
+        self.assertIn("loop.py", result.summary)
+
+    @patch("agent.loop.AgentLoop")
     def test_depth_limit_blocks_spawn(self, mock_loop_cls):
         parent = TaskMemory(subagent_depth=2)
         result = run_subagent(task="x", role="general", parent_memory=parent)

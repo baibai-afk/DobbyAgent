@@ -134,19 +134,24 @@ class TaskMemory:
         content: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
     ) -> None:
-        message: dict[str, Any] = {"role": "assistant", "content": content or ""}
         if tool_calls:
-            message["tool_calls"] = [
-                {
-                    "id": call["id"] or f"call_{index}",
-                    "type": "function",
-                    "function": {
-                        "name": call["name"],
-                        "arguments": _stringify_arguments(call["arguments"]),
-                    },
-                }
-                for index, call in enumerate(tool_calls)
-            ]
+            message: dict[str, Any] = {
+                "role": "assistant",
+                "content": content if content else None,
+                "tool_calls": [
+                    {
+                        "id": call["id"] or f"call_{index}",
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": _stringify_arguments(call["arguments"]),
+                        },
+                    }
+                    for index, call in enumerate(tool_calls)
+                ],
+            }
+        else:
+            message = {"role": "assistant", "content": content or ""}
         self.messages.append(message)
 
     def add_tool_result(self, tool_call_id: str, name: str, output: str) -> None:
@@ -179,6 +184,22 @@ class TaskMemory:
         for event in reversed(self.events):
             if event.type == "final":
                 return event.content
+        return None
+
+    def infer_final_answer(self) -> str | None:
+        """Best-effort final text: explicit final event, else last assistant/thought."""
+        final = self.get_final_answer()
+        if final and final.strip():
+            return final.strip()
+        for message in reversed(self.messages):
+            if message.get("role") != "assistant":
+                continue
+            text = message.get("content")
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+        for event in reversed(self.events):
+            if event.type == "thought" and event.content.strip():
+                return event.content.strip()
         return None
 
     def record_tool_failure(self, fingerprint: str) -> None:

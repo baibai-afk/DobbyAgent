@@ -58,7 +58,7 @@ def prepare_turn_goal(memory: TaskMemory, message: str) -> str | None:
 
 
 def finalize_turn_goal(memory: TaskMemory) -> None:
-    """Clear turn-scoped goal after a desktop chat stream completes."""
+    """Legacy helper: cancel a turn-scoped goal (unused by desktop chat stream)."""
     _cancel_active_goal(memory)
 
 

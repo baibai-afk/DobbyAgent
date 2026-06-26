@@ -190,7 +190,7 @@ class AgentLoop:
         *,
         plan_mode: bool = False,
     ) -> Iterator[AgentEvent]:
-        plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={})
+        plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={"phase": "planning"})
         mem.record_event(plan_status)
         yield plan_status
         settings = get_settings()
@@ -268,6 +268,13 @@ class AgentLoop:
                     run_id=mem.trace_run_id,
                 )
                 is_new_session = not mem.messages
+                init_event = AgentEvent(
+                    type="status",
+                    content="Initializing workspace and tools...",
+                    metadata={"phase": "init"},
+                )
+                mem.record_event(init_event)
+                yield init_event
                 self.registry = build_agent_registry(mem)
                 _prepare_memory(mem, goal, self.registry)
                 for err in mem.mcp_errors:
@@ -279,12 +286,32 @@ class AgentLoop:
                     mem.record_event(mcp_event)
                     yield mcp_event
                 maybe_auto_load_skill(goal, mem)
+                settings = get_settings()
+                if (
+                    settings.memory_auto_recall
+                    or settings.rag_auto_recall
+                    or settings.lessons_auto_recall
+                    or settings.memory_tiered_recall_enabled
+                ):
+                    recall_event = AgentEvent(
+                        type="status",
+                        content="Recalling workspace context...",
+                        metadata={"phase": "recall"},
+                    )
+                    mem.record_event(recall_event)
+                    yield recall_event
                 _refresh_system_prompt(mem, self.registry, goal=goal)
 
-                settings = get_settings()
                 if settings.rag_enabled and settings.rag_auto_index:
                     from agent.rag.index import ensure_rag_index
 
+                    index_event = AgentEvent(
+                        type="status",
+                        content="Updating search index...",
+                        metadata={"phase": "rag_index"},
+                    )
+                    mem.record_event(index_event)
+                    yield index_event
                     rag_stats = ensure_rag_index()
                     if rag_stats is not None:
                         added = int(rag_stats.get("added", 0))
@@ -380,6 +407,9 @@ class AgentLoop:
                             if chunk.done and chunk.final is not None:
                                 response = chunk.final
                         if response is None:
+                            if _is_cancelled(mem):
+                                yield from self._emit_interrupted(mem, step)
+                                return
                             raise RuntimeError("Model stream ended without a final response.")
                     else:
                         response = self.llm.complete(
@@ -444,6 +474,13 @@ class AgentLoop:
                     if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
                         mem.resume_step = step + 1
                         continue
+                    if not self.subagent_mode and (yield from _maybe_continue_executing(
+                        mem, step, goal, self.registry, self.llm, content=content
+                    )):
+                        last_step_error = yield from _after_act_step(
+                            mem, step, goal, self.registry, self.llm
+                        )
+                        continue
                     return
 
                 if tool_calls:
@@ -501,6 +538,22 @@ class AgentLoop:
                             mem, step, goal, self.registry, self.llm
                         )
                         continue
+                    if not self.subagent_mode and (yield from _maybe_continue_executing(
+                        mem, step, goal, self.registry, self.llm, content=content
+                    )):
+                        last_step_error = yield from _after_act_step(
+                            mem, step, goal, self.registry, self.llm
+                        )
+                        continue
+                    if self.subagent_mode and content.strip():
+                        final = _final_content(mem, content)
+                        event = AgentEvent(
+                            type="final",
+                            content=final,
+                            metadata={"step": step, "via": "subagent_text"},
+                        )
+                        mem.record_event(event)
+                        yield event
                     return
 
                 if _should_stop_with_goal(mem, complete=False):
@@ -522,8 +575,13 @@ class AgentLoop:
                         mem, step, goal, self.registry, self.llm
                     )
                     continue
-                return
-
+                if not self.subagent_mode and (yield from _maybe_continue_executing(
+                    mem, step, goal, self.registry, self.llm, content=content
+                )):
+                    last_step_error = yield from _after_act_step(
+                        mem, step, goal, self.registry, self.llm
+                    )
+                    continue
                 event = AgentEvent(
                     type="error",
                     content="Model returned an empty response.",
@@ -541,6 +599,16 @@ class AgentLoop:
                 )
                 mem.record_event(event)
                 yield event
+                if self.subagent_mode and mem.get_final_answer() is None:
+                    partial = mem.infer_final_answer()
+                    if partial:
+                        final_event = AgentEvent(
+                            type="final",
+                            content=_final_content(mem, partial),
+                            metadata={"step": self.max_steps, "via": "step_limit_partial"},
+                        )
+                        mem.record_event(final_event)
+                        yield final_event
                 if not self.subagent_mode and (
                     yield from _goal_auto_resume(
                         mem,
@@ -756,7 +824,23 @@ class AgentLoop:
 
         if executed.call["name"] == FINISH_TOOL and executed.result.success:
             _advance_plan_on_finish(mem)
-            if _should_stop_with_goal(mem, complete=True):
+            if not self.subagent_mode and _has_incomplete_work(mem):
+                goal_text = _latest_user_goal(mem)
+                _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+                if _has_pending_execution(mem):
+                    message = "Plan step complete; continuing with remaining subtasks..."
+                else:
+                    message = "finish_task received but work remains; continuing execution..."
+                    _inject_execution_nudge(mem)
+                status = AgentEvent(
+                    type="status",
+                    content=message,
+                    metadata={"step": step, "plan_continue": True},
+                )
+                mem.record_event(status)
+                yield status
+                return False
+            if _should_finalize_task(mem):
                 final_event = AgentEvent(
                     type="final",
                     content=_final_content(mem, executed.result.output),
@@ -806,14 +890,28 @@ class AgentLoop:
             clear_pending(mem)
             yield from self._emit_tool_events(mem, step, executed)
             if executed.call["name"] == FINISH_TOOL and executed.result.success:
-                final_event = AgentEvent(
-                    type="final",
-                    content=_final_content(mem, executed.result.output),
-                    metadata={"step": step, "via": "finish_task"},
-                )
-                mem.record_event(final_event)
-                yield final_event
-                return
+                _advance_plan_on_finish(mem)
+                if not self.subagent_mode and _has_incomplete_work(mem):
+                    goal_text = _latest_user_goal(mem)
+                    _refresh_system_prompt(mem, self.registry, goal=goal_text or None)
+                    if not _has_pending_execution(mem):
+                        _inject_execution_nudge(mem)
+                    status = AgentEvent(
+                        type="status",
+                        content="Continuing execution...",
+                        metadata={"step": step, "plan_continue": True},
+                    )
+                    mem.record_event(status)
+                    yield status
+                elif _should_finalize_task(mem):
+                    final_event = AgentEvent(
+                        type="final",
+                        content=_final_content(mem, executed.result.output),
+                        metadata={"step": step, "via": "finish_task"},
+                    )
+                    mem.record_event(final_event)
+                    yield final_event
+                    return
             yield from self._continue_remaining(mem, step, remaining)
             return
 
@@ -1210,14 +1308,95 @@ def _build_step_reflection(llm: LLMClient, *, step: int, failures: list[str]) ->
 
 
 def _advance_plan_on_finish(mem: TaskMemory) -> None:
-    if not mem.plan_nodes:
-        return
-    from agent.reasoning.plan import active_nodes, mark_node_done
+    if mem.plan_nodes:
+        from agent.reasoning.plan import active_nodes, mark_node_done
 
-    active = active_nodes(mem.plan_nodes)
-    if not active:
+        active = active_nodes(mem.plan_nodes)
+        if active:
+            mark_node_done(mem.plan_nodes, active[0].id)
         return
-    mark_node_done(mem.plan_nodes, active[0].id)
+    if mem.subtasks:
+        mem.subtasks = mem.subtasks[1:]
+
+
+def _should_finalize_task(mem: TaskMemory) -> bool:
+    if mem.subagent_depth > 0:
+        return not _has_incomplete_work(mem)
+    if _has_incomplete_work(mem):
+        return False
+    goal = mem.session_goal
+    if goal is not None and goal.state == GoalState.Active:
+        return goal.complete_requested
+    return True
+
+
+def _has_incomplete_work(mem: TaskMemory) -> bool:
+    if _has_pending_execution(mem):
+        return True
+    goal = mem.session_goal
+    if goal is not None and goal.state == GoalState.Active and not goal.complete_requested:
+        return True
+    return False
+
+
+def _had_tool_activity(mem: TaskMemory) -> bool:
+    return any(event.type == "tool_call" for event in mem.events)
+
+
+def _should_continue_after_text(mem: TaskMemory) -> bool:
+    if _has_incomplete_work(mem):
+        return True
+    return _had_tool_activity(mem) and mem.get_final_answer() is None
+
+
+_EXECUTION_NUDGE = (
+    "Continue the task using tools until it is fully complete. "
+    "Call finish_task only when everything requested is done."
+)
+
+
+def _inject_execution_nudge(mem: TaskMemory) -> None:
+    if mem.messages:
+        last = mem.messages[-1]
+        if last.get("role") == "user" and _EXECUTION_NUDGE in str(last.get("content", "")):
+            return
+    mem.add_user_message(_EXECUTION_NUDGE)
+    mem.invalidate_llm_view()
+
+
+def _maybe_continue_executing(
+    mem: TaskMemory,
+    step: int,
+    goal: str,
+    registry: ToolRegistry,
+    llm: LLMClient,
+    *,
+    content: str,
+) -> Iterator[AgentEvent]:
+    if not _should_continue_after_text(mem):
+        return False
+    _inject_execution_nudge(mem)
+    _refresh_system_prompt(mem, registry, goal=goal)
+    mem.resume_step = step + 1
+    status = AgentEvent(
+        type="status",
+        content="Agent stopped early; continuing with remaining work...",
+        metadata={"step": step, "auto_continue": True},
+    )
+    mem.record_event(status)
+    yield status
+    yield from _yield_checkpoint_helper(mem, step)
+    return True
+
+
+def _yield_checkpoint_helper(mem: TaskMemory, step: int) -> Iterator[AgentEvent]:
+    settings = get_settings()
+    interval = settings.session_checkpoint_steps
+    if interval <= 0 or step % interval != 0:
+        return
+    event = AgentEvent(type="checkpoint", content="", metadata={"step": step})
+    mem.record_event(event)
+    yield event
 
 
 def _latest_user_goal(mem: TaskMemory) -> str:
@@ -1236,6 +1415,18 @@ def _extract_final_answer(content: str) -> str:
     if text.startswith(FINAL_ANSWER_PREFIX):
         return text[len(FINAL_ANSWER_PREFIX) :].strip()
     return text
+
+
+def _has_pending_execution(mem: TaskMemory) -> bool:
+    if mem.plan_nodes:
+        from agent.reasoning.plan import active_nodes, ready_nodes
+
+        if active_nodes(mem.plan_nodes) or ready_nodes(mem.plan_nodes):
+            return True
+        return any(n.status not in ("done", "skipped") for n in mem.plan_nodes)
+    if mem.subtasks:
+        return True
+    return False
 
 
 def _should_stop_with_goal(mem: TaskMemory, *, complete: bool) -> bool:

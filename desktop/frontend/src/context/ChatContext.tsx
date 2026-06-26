@@ -1,6 +1,21 @@
-import { createContext, useContext, useState, ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import type { ChatItem } from "../components/ChatStream";
 
 export type ChatMode = "auto" | "goal";
+
+export const PENDING_SESSION = "__pending__";
+
+function sessionKey(sessionId: string | null): string {
+  return sessionId ?? PENDING_SESSION;
+}
 
 type ChatContextValue = {
   sessionId: string | null;
@@ -11,23 +26,63 @@ type ChatContextValue = {
   setChatMode: (mode: ChatMode) => void;
   planMode: boolean;
   setPlanMode: (enabled: boolean) => void;
+  messages: ChatItem[];
+  setMessages: Dispatch<SetStateAction<ChatItem[]>>;
+  migratePendingMessages: (toSessionId: string) => void;
+  clearSessionMessages: (id: string | null) => void;
 };
 
 const ChatContext = createContext<ChatContextValue | null>(null);
 
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const [sessionId, setSessionIdState] = useState<string | null>(
-    () => localStorage.getItem("orion_session_id")
-  );
+  const [sessionId, setSessionIdState] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
   const [planMode, setPlanMode] = useState(false);
+  const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatItem[]>>({});
 
   const setSessionId = (id: string | null) => {
     setSessionIdState(id);
     if (id) localStorage.setItem("orion_session_id", id);
     else localStorage.removeItem("orion_session_id");
   };
+
+  const messages = messagesBySession[sessionKey(sessionId)] ?? [];
+
+  const setMessages = useCallback(
+    (updater: SetStateAction<ChatItem[]>) => {
+      const key = sessionKey(sessionId);
+      setMessagesBySession((prev) => {
+        const current = prev[key] ?? [];
+        const next = typeof updater === "function" ? updater(current) : updater;
+        return { ...prev, [key]: next };
+      });
+    },
+    [sessionId]
+  );
+
+  const migratePendingMessages = useCallback((toSessionId: string) => {
+    setMessagesBySession((prev) => {
+      const pending = prev[PENDING_SESSION];
+      if (!pending?.length) return prev;
+      const existing = prev[toSessionId] ?? [];
+      const { [PENDING_SESSION]: _removed, ...rest } = prev;
+      return {
+        ...rest,
+        [toSessionId]: existing.length ? existing : pending,
+      };
+    });
+  }, []);
+
+  const clearSessionMessages = useCallback((id: string | null) => {
+    const key = sessionKey(id);
+    setMessagesBySession((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
 
   return (
     <ChatContext.Provider
@@ -40,6 +95,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setChatMode,
         planMode,
         setPlanMode,
+        messages,
+        setMessages,
+        migratePendingMessages,
+        clearSessionMessages,
       }}
     >
       {children}

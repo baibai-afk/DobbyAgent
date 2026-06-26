@@ -219,7 +219,9 @@ Message bus: use post_agent_message to share findings under a topic; list_agent_
 """
 
     role_hints = ""
-    if role == "validator":
+    if role == "explorer":
+        role_hints = "\nCall finish_task as soon as you have enough findings; do not exhaust all steps on exploration.\n"
+    elif role == "validator":
         role_hints = "\nOutput structured findings: agreements, conflicts, and confidence in finish_task summary.\n"
     elif role == "creative":
         role_hints = "\nPropose 2-3 distinct creative options before recommending one.\n"

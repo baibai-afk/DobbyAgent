@@ -14,11 +14,13 @@ from litellm import completion
 
 from agent.config import get_settings
 from agent.context import (
+    flatten_tool_messages_for_llm,
+    prepare_messages_for_tool_api,
     repair_changed_messages,
     repair_tool_call_messages,
-    sanitize_messages_for_llm,
 )
 from agent.custom_models import litellm_extras_for_model
+from agent.tools.cancel import is_cancelled
 
 litellm.suppress_debug_info = True
 
@@ -43,10 +45,13 @@ class LLMClient:
         memory: Any | None = None,
     ) -> dict[str, Any]:
         settings = get_settings()
-        repaired = repair_tool_call_messages(messages)
-        if memory is not None and repair_changed_messages(messages, repaired):
-            memory.invalidate_llm_view()
-        prepared = sanitize_messages_for_llm(repaired)
+        if memory is not None:
+            source_repaired = repair_tool_call_messages(messages)
+            if repair_changed_messages(messages, source_repaired):
+                memory.messages = source_repaired
+                memory.invalidate_llm_view()
+                messages = memory.messages
+        prepared = prepare_messages_for_tool_api(messages)
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": prepared,
@@ -64,8 +69,11 @@ class LLMClient:
             response = completion(**kwargs)
         except Exception as exc:
             if _is_tool_protocol_error(exc):
-                repaired = sanitize_messages_for_llm(repair_tool_call_messages(messages))
-                kwargs["messages"] = repaired
+                flattened = flatten_tool_messages_for_llm(messages)
+                if memory is not None:
+                    memory.messages = flattened
+                    memory.invalidate_llm_view()
+                kwargs["messages"] = flattened
                 kwargs["num_retries"] = 0
                 try:
                     response = completion(**kwargs)
@@ -92,10 +100,13 @@ class LLMClient:
         memory: Any | None = None,
     ) -> Iterator[StreamChunk]:
         settings = get_settings()
-        repaired = repair_tool_call_messages(messages)
-        if memory is not None and repair_changed_messages(messages, repaired):
-            memory.invalidate_llm_view()
-        prepared = sanitize_messages_for_llm(repaired)
+        if memory is not None:
+            source_repaired = repair_tool_call_messages(messages)
+            if repair_changed_messages(messages, source_repaired):
+                memory.messages = source_repaired
+                memory.invalidate_llm_view()
+                messages = memory.messages
+        prepared = prepare_messages_for_tool_api(messages)
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": prepared,
@@ -114,8 +125,11 @@ class LLMClient:
             response = completion(**kwargs)
         except Exception as exc:
             if _is_tool_protocol_error(exc):
-                repaired = sanitize_messages_for_llm(repair_tool_call_messages(messages))
-                kwargs["messages"] = repaired
+                flattened = flatten_tool_messages_for_llm(messages)
+                if memory is not None:
+                    memory.messages = flattened
+                    memory.invalidate_llm_view()
+                kwargs["messages"] = flattened
                 kwargs["num_retries"] = 0
                 try:
                     response = completion(**kwargs)
@@ -129,6 +143,8 @@ class LLMClient:
         last_chunk: Any = None
 
         for chunk in response:
+            if is_cancelled(memory):
+                return
             last_chunk = chunk
             if not chunk.choices:
                 continue
@@ -324,9 +340,12 @@ def _extract_cost(response: Any) -> float:
 
 def _is_tool_protocol_error(exc: Exception) -> bool:
     message = str(exc).lower()
+    if "tool messages" in message and "tool_call" in message:
+        return True
+    if "must be a response to a preceding message" in message:
+        return True
     return "tool_call" in message and (
         "must be followed" in message
-        or "tool messages" in message
         or "insufficient tool" in message
     )
 

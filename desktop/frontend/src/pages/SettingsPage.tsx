@@ -78,6 +78,7 @@ export function SettingsPage() {
     deepseek: "",
   });
   const [model, setModel] = useState("");
+  const [shellTimeout, setShellTimeout] = useState(30);
   const [models, setModels] = useState<string[]>([]);
   const [customModels, setCustomModels] = useState<CustomModelDraft[]>([]);
   const [draft, setDraft] = useState<CustomModelDraft>(EMPTY_DRAFT);
@@ -89,6 +90,7 @@ export function SettingsPage() {
     getSettings().then((s) => {
       setKeys((s.api_keys as Record<string, KeyStatus>) || {});
       setModel(String(s.default_model || ""));
+      setShellTimeout(Number(s.shell_timeout) > 0 ? Number(s.shell_timeout) : 30);
       setModels((s.models as string[]) || []);
       setCustomModels(((s.custom_models as CustomModelEntry[]) || []).map(toDraft));
     });
@@ -104,6 +106,7 @@ export function SettingsPage() {
       if (value) body[p.field] = value;
     }
     if (model) body.default_model = model;
+    if (shellTimeout > 0) body.shell_timeout = shellTimeout;
     body.custom_models = customModels.map((item) => ({
       model: item.model.trim(),
       label: item.label.trim(),
@@ -115,7 +118,7 @@ export function SettingsPage() {
       !Object.keys(body).some((k) => k !== "custom_models") &&
       customModels.length === 0
     ) {
-      setMsg("请至少填写一项 API Key、选择默认模型或管理自定义模型");
+      setMsg("请至少填写一项 API Key、选择默认模型、设置命令超时或管理自定义模型");
       return;
     }
 
@@ -193,7 +196,9 @@ export function SettingsPage() {
   return (
     <Page title="API 配置">
       <p className="text-sm text-muted mb-4">
-        配置 LLM 提供商 API Key、默认模型与自定义模型。预设模型只需对应 Key；第三方网关请填写 API Base 与 Key。
+        配置 LLM 提供商 API Key、默认模型与自定义模型。保存后会写入{" "}
+        <code className="text-xs">.agent/settings.json</code> 并同步到项目根目录{" "}
+        <code className="text-xs">.env</code>，供 CLI 与外部工具使用。
       </p>
       <div className="max-w-2xl space-y-4 pr-1 pb-4">
         {PROVIDERS.map((p) => {
@@ -229,6 +234,19 @@ export function SettingsPage() {
               </option>
             ))}
           </select>
+        </label>
+
+        <label className="block text-sm">
+          命令超时（秒）
+          <span className="text-muted text-xs ml-2">run_command / run_python 最长执行时间，1–3600</span>
+          <input
+            className="input mt-1"
+            type="number"
+            min={1}
+            max={3600}
+            value={shellTimeout}
+            onChange={(e) => setShellTimeout(Math.max(1, Math.min(3600, Number(e.target.value) || 30)))}
+          />
         </label>
 
         <div className="space-y-3">

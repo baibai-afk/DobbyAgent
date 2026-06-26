@@ -414,9 +414,14 @@ def _execute_subagent(
         success = False
         raw_summary = summary
     else:
-        raw_summary = sub_mem.get_final_answer() or "Subagent finished without a final answer."
+        raw_summary = sub_mem.infer_final_answer()
+        hit_step_limit = any(event.type == "step_limit" for event in sub_mem.events)
+        if raw_summary and hit_step_limit and sub_mem.get_final_answer() is None:
+            raw_summary = f"[Partial — step limit reached]\n{raw_summary}"
+        success = bool(raw_summary and raw_summary.strip())
+        if not success:
+            raw_summary = "Subagent finished without a final answer."
         summary = raw_summary
-        success = sub_mem.get_final_answer() is not None
 
     from agent.multi.handoff import parse_handoff
 
