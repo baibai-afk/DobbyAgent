@@ -50,7 +50,13 @@ class MCPManager:
         self._thread: threading.Thread | None = None
         self._sessions: dict[str, _ServerSession] = {}
         self._server_errors: dict[str, str] = {}
+        self._tools_cache: list[MCPToolInfo] | None = None
+        self._tools_cache_mtime: float | None = None
         self._lock = threading.Lock()
+
+    def invalidate_tools_cache(self) -> None:
+        self._tools_cache = None
+        self._tools_cache_mtime = None
 
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         if self._loop is not None:
@@ -153,10 +159,61 @@ class MCPManager:
         return all_tools
 
     def list_all_tools(self, config: MCPConfigFile | None = None) -> list[MCPToolInfo]:
+        cfg = config or load_mcp_config()
+        mtime = getattr(cfg, "mtime", None)
+        if (
+            self._tools_cache is not None
+            and (mtime is None or mtime == self._tools_cache_mtime)
+        ):
+            return list(self._tools_cache)
         try:
-            return self._run(self.list_all_tools_async(config))
+            tools = self._run(self.list_all_tools_async(cfg))
         except Exception:
-            return []
+            tools = []
+        self._tools_cache = list(tools)
+        self._tools_cache_mtime = mtime
+        return list(tools)
+
+    def server_statuses(self) -> list[MCPServerStatus]:
+        cfg = load_mcp_config()
+        tools = self.list_all_tools(cfg)
+        counts: dict[str, int] = {}
+        for tool in tools:
+            counts[tool.server_id] = counts.get(tool.server_id, 0) + 1
+
+        statuses: list[MCPServerStatus] = []
+        for server_id, server_cfg in cfg.parsed_servers().items():
+            if not server_cfg.enabled:
+                statuses.append(
+                    MCPServerStatus(
+                        server_id=server_id,
+                        enabled=False,
+                        transport=server_cfg.transport,
+                        status="disabled",
+                    )
+                )
+                continue
+            if server_id in self._server_errors:
+                statuses.append(
+                    MCPServerStatus(
+                        server_id=server_id,
+                        enabled=True,
+                        transport=server_cfg.transport,
+                        status="error",
+                        error=self._server_errors[server_id],
+                    )
+                )
+                continue
+            statuses.append(
+                MCPServerStatus(
+                    server_id=server_id,
+                    enabled=True,
+                    transport=server_cfg.transport,
+                    status="ok",
+                    tool_count=counts.get(server_id, 0),
+                )
+            )
+        return statuses
 
     async def call_tool_async(
         self,
@@ -187,55 +244,6 @@ class MCPManager:
 
     def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any]) -> str:
         return self._run(self.call_tool_async(server_id, tool_name, arguments))
-
-    def server_statuses(self) -> list[MCPServerStatus]:
-        cfg = load_mcp_config()
-        statuses: list[MCPServerStatus] = []
-        for server_id, server_cfg in cfg.parsed_servers().items():
-            if not server_cfg.enabled:
-                statuses.append(
-                    MCPServerStatus(
-                        server_id=server_id,
-                        enabled=False,
-                        transport=server_cfg.transport,
-                        status="disabled",
-                    )
-                )
-                continue
-            if server_id in self._server_errors:
-                statuses.append(
-                    MCPServerStatus(
-                        server_id=server_id,
-                        enabled=True,
-                        transport=server_cfg.transport,
-                        status="error",
-                        error=self._server_errors[server_id],
-                    )
-                )
-                continue
-            try:
-                tools = self.list_all_tools(cfg)
-                count = sum(1 for t in tools if t.server_id == server_id)
-                statuses.append(
-                    MCPServerStatus(
-                        server_id=server_id,
-                        enabled=True,
-                        transport=server_cfg.transport,
-                        status="ok",
-                        tool_count=count,
-                    )
-                )
-            except Exception as exc:
-                statuses.append(
-                    MCPServerStatus(
-                        server_id=server_id,
-                        enabled=True,
-                        transport=server_cfg.transport,
-                        status="error",
-                        error=str(exc),
-                    )
-                )
-        return statuses
 
     async def test_server_async(self, server_id: str) -> dict[str, Any]:
         cfg = load_mcp_config()

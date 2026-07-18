@@ -60,8 +60,6 @@ def lessons_summary(goal: str, *, max_chars: int | None = None) -> str:
         if not goal_lower or _line_relevant(line, goal_lower):
             prefix = f"[{current_section}] " if current_section else ""
             hits.append(prefix + line.strip())
-    if not hits:
-        hits = [line.strip() for line in lines if line.strip() and not line.startswith("# ")]
     summary = "\n".join(hits[:12])
     if len(summary) <= limit:
         return summary

@@ -7,12 +7,14 @@ from agent.cross_memory import recall_cross_memory
 from agent.memory import TaskMemory
 
 
-def build_recall_context(*, goal: str, memory: TaskMemory) -> str:
+def build_recall_context(*, goal: str, memory: TaskMemory, include_l2: bool = True) -> str:
     settings = get_settings()
     if settings.memory_tiered_recall_enabled:
         from agent.memory_system.orchestrator import build_tiered_recall_text
 
-        return build_tiered_recall_text(goal=goal, memory=memory)
+        return build_tiered_recall_text(goal=goal, memory=memory, include_l2=include_l2)
+    if not include_l2:
+        return ""
     return _build_flat_recall_context(goal=goal, memory=memory)
 
 

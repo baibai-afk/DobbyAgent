@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -280,15 +283,30 @@ class AgentLoop:
                     run_id=mem.trace_run_id,
                 )
                 is_new_session = not mem.messages
-                init_event = AgentEvent(
+                if self.registry is None:
+                    init_event = AgentEvent(
+                        type="status",
+                        content="Initializing workspace and tools...",
+                        metadata={"phase": "init"},
+                    )
+                    mem.record_event(init_event)
+                    yield init_event
+                    self.registry = build_agent_registry(mem)
+                else:
+                    # Reuse session registry — avoid re-scanning MCP/skills every turn.
+                    yield AgentEvent(
+                        type="status",
+                        content="Continuing session...",
+                        metadata={"phase": "continue"},
+                    )
+                yield AgentEvent(
                     type="status",
-                    content="Initializing workspace and tools...",
-                    metadata={"phase": "init"},
+                    content="Preparing session memory...",
+                    metadata={"phase": "memory"},
                 )
-                mem.record_event(init_event)
-                yield init_event
-                self.registry = build_agent_registry(mem)
                 _prepare_memory(mem, goal, self.registry)
+                if is_new_session:
+                    mem.reset_ephemeral_context()
                 for err in mem.mcp_errors:
                     mcp_event = AgentEvent(
                         type="status",
@@ -314,7 +332,7 @@ class AgentLoop:
                     yield recall_event
                 _refresh_system_prompt(mem, self.registry, goal=goal)
 
-                if settings.rag_enabled and settings.rag_auto_index:
+                if settings.rag_enabled and settings.rag_auto_index and not mem.rag_synced:
                     from agent.rag.index import ensure_rag_index
 
                     index_event = AgentEvent(
@@ -325,6 +343,7 @@ class AgentLoop:
                     mem.record_event(index_event)
                     yield index_event
                     rag_stats = ensure_rag_index()
+                    mem.rag_synced = True
                     if rag_stats is not None:
                         added = int(rag_stats.get("added", 0))
                         updated = int(rag_stats.get("updated", 0))
@@ -402,39 +421,20 @@ class AgentLoop:
                     subagent_mode=self.subagent_mode,
                 )
                 try:
-                    settings = get_settings()
                     if _is_cancelled(mem):
                         yield from self._emit_interrupted(mem, step)
                         return
-                    if settings.llm_stream_enabled:
-                        response: dict[str, Any] | None = None
-                        for chunk in self.llm.stream_complete(
-                            llm_messages,
-                            tools=tool_schemas,
-                            memory=mem,
-                        ):
-                            if _is_cancelled(mem):
-                                yield from self._emit_interrupted(mem, step)
-                                return
-                            if chunk.text:
-                                yield AgentEvent(
-                                    type="thought_delta",
-                                    content=chunk.text,
-                                    metadata={"step": step},
-                                )
-                            if chunk.done and chunk.final is not None:
-                                response = chunk.final
-                        if response is None:
-                            if _is_cancelled(mem):
-                                yield from self._emit_interrupted(mem, step)
-                                return
-                            raise RuntimeError("Model stream ended without a final response.")
-                    else:
-                        response = self.llm.complete(
-                            messages=llm_messages,
-                            tools=tool_schemas,
-                            memory=mem,
-                        )
+                    llm_out: dict[str, Any] = {}
+                    yield from self._call_llm_with_progress(
+                        mem,
+                        step,
+                        llm_messages,
+                        tool_schemas,
+                        llm_out,
+                    )
+                    if llm_out.get("cancelled"):
+                        return
+                    response = llm_out["response"]
                 except RuntimeError as exc:
                     event = AgentEvent(type="error", content=str(exc), metadata={"step": step})
                     mem.record_event(event)
@@ -908,6 +908,93 @@ class AgentLoop:
             return False
         return True
 
+    def _call_llm_with_progress(
+        self,
+        mem: TaskMemory,
+        step: int,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        out: dict[str, Any],
+    ) -> Iterator[AgentEvent]:
+        """Call the LLM while emitting progress so the UI is never silent during long waits."""
+        settings = get_settings()
+        # Do not record wait heartbeats into session history — UI-only.
+        yield AgentEvent(
+            type="status",
+            content="Waiting for model response...",
+            metadata={"phase": "llm", "step": step},
+        )
+
+        q: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+        def worker() -> None:
+            try:
+                if settings.llm_stream_enabled:
+                    for chunk in self.llm.stream_complete(messages, tools=tools, memory=mem):
+                        q.put(("chunk", chunk))
+                    q.put(("done", None))
+                else:
+                    resp = self.llm.complete(messages=messages, tools=tools, memory=mem)
+                    q.put(("response", resp))
+            except Exception as exc:  # noqa: BLE001 — forwarded to main thread
+                q.put(("error", exc))
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+
+        response: dict[str, Any] | None = None
+        last_progress = time.monotonic()
+        progress_interval = 3.0
+
+        while True:
+            if _is_cancelled(mem):
+                yield from self._emit_interrupted(mem, step)
+                out["cancelled"] = True
+                return
+            try:
+                kind, payload = q.get(timeout=0.25)
+            except queue.Empty:
+                now = time.monotonic()
+                if now - last_progress >= progress_interval:
+                    yield AgentEvent(
+                        type="status",
+                        content="Still waiting for model response...",
+                        metadata={"phase": "llm_wait", "step": step},
+                    )
+                    last_progress = now
+                continue
+
+            last_progress = time.monotonic()
+            if kind == "chunk":
+                chunk = payload
+                if getattr(chunk, "text", None):
+                    yield AgentEvent(
+                        type="thought_delta",
+                        content=chunk.text,
+                        metadata={"step": step},
+                    )
+                if getattr(chunk, "done", False) and getattr(chunk, "final", None) is not None:
+                    response = chunk.final
+            elif kind == "response":
+                response = payload
+                break
+            elif kind == "done":
+                break
+            elif kind == "error":
+                exc = payload
+                if isinstance(exc, RuntimeError):
+                    raise exc
+                raise RuntimeError(str(exc)) from exc
+
+        thread.join(timeout=2.0)
+        if response is None:
+            if _is_cancelled(mem):
+                yield from self._emit_interrupted(mem, step)
+                out["cancelled"] = True
+                return
+            raise RuntimeError("Model stream ended without a final response.")
+        out["response"] = response
+
     def _emit_interrupted(self, mem: TaskMemory, step: int) -> Iterator[AgentEvent]:
         event = AgentEvent(
             type="interrupted",
@@ -1149,7 +1236,9 @@ def _after_act_step(
     ):
         mem.last_observation = ""
         return err
-    if settings.paor_enabled:
+    if settings.paor_enabled and (
+        settings.reflection_enabled or settings.replan_enabled
+    ):
         from agent.reasoning.paor import run_post_act_paor
 
         yield from run_post_act_paor(mem, step, goal, registry, llm)
@@ -1317,6 +1406,15 @@ def _prepare_memory(mem: TaskMemory, goal: str, registry: ToolRegistry) -> None:
         mem.messages[-1]["content"] = full_goal
 
 
+def _recall_include_l2(mem: TaskMemory) -> bool:
+    settings = get_settings()
+    if not settings.memory_recall_new_sessions:
+        user_turns = sum(1 for msg in mem.messages if msg.get("role") == "user")
+        if user_turns <= 1:
+            return False
+    return True
+
+
 def _refresh_system_prompt(
     mem: TaskMemory,
     registry: ToolRegistry,
@@ -1335,7 +1433,11 @@ def _refresh_system_prompt(
         if goal != mem.last_recall_goal:
             from agent.recall_context import build_recall_context
 
-            recall = build_recall_context(goal=goal, memory=mem)
+            recall = build_recall_context(
+                goal=goal,
+                memory=mem,
+                include_l2=_recall_include_l2(mem),
+            )
             mem.recall_context_cache = recall
             mem.last_recall_goal = goal
 

@@ -63,6 +63,13 @@ def run_post_act_paor(
     mem.record_event(observe_event)
     yield observe_event
 
+    if settings.reflection_enabled and settings.reflection_llm_enabled:
+        yield AgentEvent(
+            type="status",
+            content="Reflecting on last step...",
+            metadata={"phase": "reflect", "step": step},
+        )
+
     verdict = assess_step(observation, mem, step=step, llm=llm)
     if verdict is not None:
         mem.loop_phase = LoopPhase.REFLECT.value

@@ -77,6 +77,7 @@ class TaskMemory:
     loop_phase: str = "act"
     replan_count: int = 0
     last_full_replan_step: int = 0
+    rag_synced: bool = False
     session_id: str | None = None
     title: str | None = None
     pending: PendingInteraction | None = None
@@ -246,6 +247,16 @@ class TaskMemory:
 
     def record_tool_failure(self, fingerprint: str) -> None:
         self.tool_failures[fingerprint] = self.tool_failures.get(fingerprint, 0) + 1
+
+    def reset_ephemeral_context(self) -> None:
+        """Clear cached recall/observation state for a fresh conversation turn."""
+        self.recall_context_cache = ""
+        self.last_recall_goal = ""
+        self.last_observation = ""
+        self.reflection_snippet = ""
+        self.last_reflection = ""
+        self.consecutive_thought_only_steps = 0
+        self.invalidate_llm_view()
 
     def clear_tool_failure(self, fingerprint: str) -> None:
         self.tool_failures.pop(fingerprint, None)

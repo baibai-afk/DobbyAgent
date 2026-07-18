@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import type { ChatItem } from "../components/ChatStream";
+import type { ChatItem } from "../lib/chatTypes";
 
 export type ChatMode = "auto" | "goal";
 
@@ -33,6 +33,10 @@ type ChatContextValue = {
   setPlanMode: (enabled: boolean) => void;
   messages: ChatItem[];
   setMessages: Dispatch<SetStateAction<ChatItem[]>>;
+  setMessagesForSession: (
+    targetSessionId: string | null,
+    updater: SetStateAction<ChatItem[]>
+  ) => void;
   migratePendingMessages: (toSessionId: string) => void;
   clearSessionMessages: (id: string | null) => void;
 };
@@ -79,6 +83,18 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [sessionId]
   );
 
+  const setMessagesForSession = useCallback(
+    (targetSessionId: string | null, updater: SetStateAction<ChatItem[]>) => {
+      const key = sessionKey(targetSessionId);
+      setMessagesBySession((prev) => {
+        const current = prev[key] ?? [];
+        const next = typeof updater === "function" ? updater(current) : updater;
+        return { ...prev, [key]: next };
+      });
+    },
+    []
+  );
+
   const migratePendingMessages = useCallback((toSessionId: string) => {
     setMessagesBySession((prev) => {
       const pending = prev[PENDING_SESSION];
@@ -115,6 +131,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setPlanMode,
         messages,
         setMessages,
+        setMessagesForSession,
         migratePendingMessages,
         clearSessionMessages,
       }}

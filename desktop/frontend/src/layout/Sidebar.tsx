@@ -12,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { deleteSession, listSessions } from "../api/client";
+import { deleteSession, listSessions, createDraftSession } from "../api/client";
 import { useChatContext } from "../context/ChatContext";
 import { OrionLogo } from "../components/OrionLogo";
 
@@ -28,7 +28,7 @@ const NAV = [
 
 export function Sidebar() {
   const navigate = useNavigate();
-  const { sessionId, setSessionId, clearSessionMessages } = useChatContext();
+  const { sessionId, setSessionId, clearSessionMessages, setPlanMode } = useChatContext();
   const [recent, setRecent] = useState<Array<{ id: string; title: string }>>([]);
   const [query, setQuery] = useState("");
 
@@ -41,9 +41,15 @@ export function Sidebar() {
     reload();
   }, [sessionId]);
 
-  const onNewTask = () => {
+  const onNewTask = async () => {
     clearSessionMessages(null);
-    setSessionId(null);
+    setPlanMode(false);
+    try {
+      const row = await createDraftSession("New task");
+      setSessionId(row.session_id);
+    } catch {
+      setSessionId(null);
+    }
     navigate("/");
   };
 

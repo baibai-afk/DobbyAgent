@@ -24,6 +24,7 @@ type ChatInputBarProps = {
   onSend: () => void;
   onCancel?: () => void;
   busy: boolean;
+  activityLabel?: string;
   model: string;
   models: string[];
   customModelEntries?: CustomModelEntry[];
@@ -58,6 +59,7 @@ export function ChatInputBar({
   onSend,
   onCancel,
   busy,
+  activityLabel,
   model,
   models,
   customModelEntries = [],
@@ -161,6 +163,16 @@ export function ChatInputBar({
   return (
     <div className="p-4 border-t border-border bg-white">
       <div className="chat-input-shell max-w-4xl mx-auto min-w-0 w-full">
+        {busy && activityLabel && (
+          <div className="flex items-center gap-2 px-3 pb-2 text-xs text-muted">
+            <span className="inline-flex gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:0ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:150ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:300ms]" />
+            </span>
+            <span className="truncate">{activityLabel}</span>
+          </div>
+        )}
         <div className="flex items-center gap-2 px-3 pt-3">
           <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs shrink-0">
             <button

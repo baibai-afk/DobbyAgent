@@ -116,12 +116,7 @@ def recall_cross_memory(goal: str, *, max_fallback_chars: int = 400) -> str:
                 hits.append(f"## {section}\n{body}")
     if hits:
         return "\n\n".join(hits)
-    full = read_memory()
-    if not full:
-        return ""
-    if len(full) <= max_fallback_chars:
-        return full
-    return full[: max_fallback_chars - 3].rstrip() + "..."
+    return ""
 
 
 def _section_relevant_for_goal(section: str, goal_lower: str) -> bool:

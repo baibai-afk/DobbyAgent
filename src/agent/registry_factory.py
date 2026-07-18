@@ -109,10 +109,10 @@ def _register_mcp_tools(registry: ToolRegistry, *, role: str | None = None) -> l
     role = normalize_role(role or "general")
     try:
         manager = get_mcp_manager()
-        for status in manager.server_statuses():
-            if status.error:
-                errors.append(f"{status.server_id}: {status.error}")
-        for info in manager.list_all_tools():
+        tools = manager.list_all_tools()
+        for server_id, err in manager._server_errors.items():
+            errors.append(f"{server_id}: {err}")
+        for info in tools:
             if not mcp_allowed_for_role(role, info.name):
                 continue
             registry.register(MCPToolAdapter(info))
@@ -349,9 +349,7 @@ def build_agent_registry(memory: TaskMemory | None = None) -> ToolRegistry:
     from agent.plugins.registry import apply_enabled_plugins
 
     apply_enabled_plugins()
-    from agent.skills.registry import reset_skill_registry
-
-    reset_skill_registry()
+    # Skills are loaded lazily; avoid full disk rescan on every turn.
     registry = ToolRegistry()
     settings = get_settings()
     if settings.kb_qna_enabled:

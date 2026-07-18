@@ -24,6 +24,9 @@ class SessionRuntime:
 _runtimes: dict[str, SessionRuntime] = {}
 _global_lock = threading.Lock()
 
+SSE_POLL_TIMEOUT = 0.15
+SSE_HEARTBEAT_INTERVAL = 5.0
+
 
 def get_runtime(session_id: str) -> SessionRuntime | None:
     with _global_lock:
@@ -168,6 +171,7 @@ async def stream_agent_events(
     threading.Thread(target=worker, daemon=True).start()
 
     session_id = runtime.memory.session_id or ""
+    idle_seconds = 0.0
     while True:
         if disconnect is not None and await disconnect():
             try:
@@ -175,8 +179,13 @@ async def stream_agent_events(
             except ValueError:
                 pass
         try:
-            item = await asyncio.wait_for(queue.get(), timeout=0.15)
+            item = await asyncio.wait_for(queue.get(), timeout=SSE_POLL_TIMEOUT)
+            idle_seconds = 0.0
         except asyncio.TimeoutError:
+            idle_seconds += SSE_POLL_TIMEOUT
+            if idle_seconds >= SSE_HEARTBEAT_INTERVAL:
+                yield ": keepalive\n\n"
+                idle_seconds = 0.0
             continue
         if item is None:
             yield "event: done\ndata: {}\n\n"

@@ -139,7 +139,7 @@ class Settings(BaseSettings):
     routing_heavy_model: str = "gpt-4o"
     routing_budget_block_pct: int = 80
     rag_enabled: bool = False
-    rag_auto_index: bool = True
+    rag_auto_index: bool = False
     rag_chunk_chars: int = 800
     rag_embedding_model: str = "text-embedding-3-small"
     kb_enabled: bool = False
@@ -156,7 +156,7 @@ class Settings(BaseSettings):
     kb_chunk_overlap: int = 100
     kb_search_max_chars: int = 2000
     incremental_compress_enabled: bool = True
-    schema_trim_enabled: bool = False
+    schema_trim_enabled: bool = True
     schema_mcp_max_tools: int = 8
     daily_token_limit: int = 0
 
@@ -171,7 +171,8 @@ class Settings(BaseSettings):
     memory_recall_max_chars: int = 800
     llm_memory_summarize_enabled: bool = False
     memory_vector_backend: str = "sqlite"
-    memory_tiered_recall_enabled: bool = True
+    memory_tiered_recall_enabled: bool = False
+    memory_recall_new_sessions: bool = False
     memory_l1_top_k: int = 6
     memory_l2_top_k: int = 8
     memory_decay_half_life_days: float = 30.0
@@ -209,7 +210,7 @@ class Settings(BaseSettings):
     reasoning_alternatives_enabled: bool = False
     plan_with_alternatives: bool = False
 
-    paor_enabled: bool = True
+    paor_enabled: bool = False
     plan_fast_exec: bool = True
     replan_enabled: bool = False
     replan_failure_threshold: int = 2

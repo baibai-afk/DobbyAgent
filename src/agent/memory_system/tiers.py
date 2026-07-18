@@ -28,6 +28,7 @@ class RecallRequest:
     l1_top_k: int = 6
     l2_top_k: int = 8
     max_chars: int = 800
+    include_l2: bool = True
 
 
 @dataclass

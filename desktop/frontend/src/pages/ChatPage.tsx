@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AgentEvent,
   CustomModelEntry,
@@ -20,6 +20,13 @@ import { ChatInputBar } from "../components/ChatInputBar";
 import { GoalBar } from "../components/GoalBar";
 import { PreviewPanel } from "../components/PreviewPanel";
 import { OrionPlanetHero } from "../components/OrionLogo";
+import {
+  DEFAULT_ACTIVITY_LABEL,
+  IDLE_FALLBACK_LABEL,
+  STARTUP_ACTIVITY_LABEL,
+  deriveLiveActivity,
+  mergeAgentEventIntoMessages,
+} from "../lib/chatActivity";
 
 const CHIPS = [
   "帮我整理项目 README",
@@ -92,6 +99,7 @@ export function ChatPage() {
     setPlanMode,
     messages,
     setMessages,
+    setMessagesForSession,
     migratePendingMessages,
     clearSessionMessages,
   } = useChatContext();
@@ -109,6 +117,8 @@ export function ChatPage() {
   const activeSessionIdRef = useRef<string | null>(sessionId);
   const prevSessionIdRef = useRef<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const lastEventAtRef = useRef(0);
+  const [idleFallback, setIdleFallback] = useState(false);
 
   useEffect(() => {
     const prev = prevSessionIdRef.current;
@@ -199,6 +209,31 @@ export function ChatPage() {
     setPolling(busy);
   }, [busy, setPolling]);
 
+  useEffect(() => {
+    if (!busy) {
+      setIdleFallback(false);
+      return;
+    }
+    lastEventAtRef.current = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastEventAtRef.current >= 5000) {
+        setIdleFallback(true);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [busy]);
+
+  const activityLabel = useMemo(() => {
+    if (!busy) return undefined;
+    if (idleFallback) return IDLE_FALLBACK_LABEL;
+    const derived = deriveLiveActivity(messages, true);
+    if (derived) return derived;
+    const hasVisibleAgent = messages.some(
+      (item) => item.kind === "agent"
+    );
+    return hasVisibleAgent ? DEFAULT_ACTIVITY_LABEL : STARTUP_ACTIVITY_LABEL;
+  }, [busy, idleFallback, messages]);
+
   const workspaceLabel = workspace
     ? workspace.replace(/\\/g, "/").split("/").filter(Boolean).pop() || workspace
     : "Workspace";
@@ -223,51 +258,10 @@ export function ChatPage() {
 
   const appendAgentEvent = useCallback(
     (ev: AgentEvent) => {
-      setMessages((prev) => {
-        if (ev.type === "thought_delta") {
-          const last = prev[prev.length - 1];
-          if (last?.kind === "agent" && last.event.type === "thought_delta") {
-            return [
-              ...prev.slice(0, -1),
-              {
-                ...last,
-                event: {
-                  ...last.event,
-                  content: String(last.event.content || "") + String(ev.content || ""),
-                  metadata: ev.metadata ?? last.event.metadata,
-                },
-                at: Date.now(),
-              },
-            ];
-          }
-          return [
-            ...prev,
-            {
-              kind: "agent",
-              id: nextItemId("stream"),
-              event: {
-                type: "thought_delta",
-                content: String(ev.content || ""),
-                metadata: ev.metadata || {},
-              },
-              at: Date.now(),
-            },
-          ];
-        }
-        if (ev.type === "thought") {
-          const last = prev[prev.length - 1];
-          if (last?.kind === "agent" && last.event.type === "thought_delta") {
-            return [
-              ...prev.slice(0, -1),
-              { kind: "agent", id: nextItemId("agent"), event: ev, at: Date.now() },
-            ];
-          }
-        }
-        return [
-          ...prev,
-          { kind: "agent", id: nextItemId("agent"), event: ev, at: Date.now() },
-        ];
-      });
+      const targetSessionId = activeSessionIdRef.current ?? sessionId;
+      lastEventAtRef.current = Date.now();
+      setIdleFallback(false);
+      setMessagesForSession(targetSessionId, (prev) => mergeAgentEventIntoMessages(prev, ev));
       handleAgentEvent(ev);
       if (ev.type === "plan") {
         setPlanMode(true);
@@ -279,7 +273,7 @@ export function ChatPage() {
         void reloadGoal();
       }
     },
-    [handleAgentEvent, reloadGoal, setMessages, setPlanMode]
+    [handleAgentEvent, reloadGoal, sessionId, setMessagesForSession, setPlanMode]
   );
 
   const consumeStream = async (
@@ -330,9 +324,16 @@ export function ChatPage() {
     setBusy(true);
     setPaused(null);
     setAttachMsg("");
-    // New task must not reuse a previous session's backend memory.
-    const streamSessionId = sessionId;
-    setMessages((prev) => [
+    lastEventAtRef.current = Date.now();
+    setIdleFallback(false);
+
+    let streamSessionId = sessionId;
+    if (!streamSessionId) {
+      streamSessionId = await ensureSession();
+    }
+    activeSessionIdRef.current = streamSessionId;
+
+    setMessagesForSession(streamSessionId, (prev) => [
       ...prev,
       { kind: "user", id: nextItemId("user"), content: text, at: Date.now() },
     ]);
@@ -436,7 +437,7 @@ export function ChatPage() {
               </div>
             </div>
           ) : (
-            <ChatMessageList items={messages} streamBusy={busy} />
+            <ChatMessageList items={messages} streamBusy={busy} activityLabel={activityLabel} />
           )}
         </div>
 
@@ -450,6 +451,7 @@ export function ChatPage() {
           onSend={() => void send()}
           onCancel={() => void onCancel()}
           busy={busy}
+          activityLabel={activityLabel}
           model={model}
           models={models}
           customModelEntries={customModelEntries}

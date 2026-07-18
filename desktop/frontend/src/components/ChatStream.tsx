@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { AgentEvent, PausedPayload } from "../api/client";
 import { SubagentSpawnCard, type SubagentCardState } from "./SubagentSpawnCard";
+import { DEFAULT_ACTIVITY_LABEL, deriveLiveActivity } from "../lib/chatActivity";
+import type { ChatItem } from "../lib/chatTypes";
 
-export type ChatItem =
-  | { kind: "user"; id: string; content: string; at: number }
-  | { kind: "agent"; id: string; event: AgentEvent; at: number };
+export type { ChatItem } from "../lib/chatTypes";
 
 const TYPE_LABEL: Record<string, string> = {
   thought: "思考",
@@ -15,6 +15,9 @@ const TYPE_LABEL: Record<string, string> = {
   final: "完成",
   error: "错误",
   status: "状态",
+  observe: "观察",
+  reflect: "反思",
+  replan: "重规划",
   goal_status: "Goal 状态",
   goal_resume: "Goal 继续",
   plan: "计划",
@@ -315,6 +318,8 @@ function buildTimeline(items: ChatItem[]): {
   return { render, cards };
 }
 
+export { deriveLiveActivity } from "../lib/chatActivity";
+
 export function shouldSkipAgentEvent(ev: AgentEvent): boolean {
   if (HIDDEN_EVENT_TYPES.has(ev.type)) return true;
   if (ev.type === "subagent_start" || ev.type === "subagent_done" || ev.type === "subagent_step") {
@@ -344,8 +349,12 @@ function collapseSummary(ev: AgentEvent, durationMs?: number): string {
       const tool = String(ev.metadata?.tool || ev.content || "工具").split("\n")[0];
       return ok ? `结果 · ${tool}` : `失败 · ${tool}`;
     }
-    case "status":
-      return ev.content ? `状态 · ${String(ev.content).slice(0, 48)}` : "状态";
+    case "status": {
+      const text = String(ev.content || "").trim();
+      if (text) return `状态 · ${text.slice(0, 48)}`;
+      const hint = String(ev.metadata?.phase || ev.metadata?.tool || "处理中").trim();
+      return `状态 · ${hint.slice(0, 48)}`;
+    }
     default:
       return TYPE_LABEL[ev.type] || ev.type;
   }
@@ -445,21 +454,8 @@ function lastVisibleAgentItem(items: ChatItem[]): ChatItem | null {
   return null;
 }
 
-function shouldShowStartupPulse(items: ChatItem[], streamBusy: boolean): boolean {
-  if (!streamBusy || !items.length) return false;
-  let lastUserIndex = -1;
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    if (items[i].kind === "user") {
-      lastUserIndex = i;
-      break;
-    }
-  }
-  if (lastUserIndex < 0) return false;
-  for (let i = lastUserIndex + 1; i < items.length; i += 1) {
-    const item = items[i];
-    if (item.kind === "agent" && !shouldSkipAgentEvent(item.event)) return false;
-  }
-  return true;
+function shouldShowActivityPulse(items: ChatItem[], streamBusy: boolean): boolean {
+  return streamBusy && items.length > 0;
 }
 
 function buildAgentTimestamps(items: ChatItem[]): Map<string, number> {
@@ -503,9 +499,11 @@ function agentDurationMs(
 export function ChatMessageList({
   items,
   streamBusy = false,
+  activityLabel,
 }: {
   items: ChatItem[];
   streamBusy?: boolean;
+  activityLabel?: string;
 }) {
   const { render, cards } = useMemo(() => buildTimeline(items), [items]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -514,10 +512,12 @@ export function ChatMessageList({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const lastVisibleAgentId = useMemo(() => lastVisibleAgentItem(items)?.id ?? null, [items]);
-  const showStartupPulse = useMemo(
-    () => shouldShowStartupPulse(items, streamBusy),
+  const showActivityPulse = useMemo(
+    () => shouldShowActivityPulse(items, streamBusy),
     [items, streamBusy]
   );
+  const pulseLabel =
+    activityLabel ?? deriveLiveActivity(items, streamBusy) ?? DEFAULT_ACTIVITY_LABEL;
 
   const planProgress = useMemo(() => derivePlanProgress(items), [items]);
 
@@ -562,9 +562,14 @@ export function ChatMessageList({
         const ev = node.event;
         const collapsible = COLLAPSIBLE_EVENT_TYPES.has(ev.type);
         const isActive = streamBusy && node.id === lastVisibleAgentId;
-        const collapsed = collapsible && !isActive;
+        const keepExpandedDuringStream =
+          streamBusy && (ev.type === "status" || ev.type === "tool_call");
+        const collapsed = collapsible && !isActive && !keepExpandedDuringStream;
         const durationMs = agentDurationMs(node.id, items, agentTimes, streamBusy);
-        const streaming = streamBusy && isActive && ev.type === "thought_delta";
+        const streaming =
+          streamBusy &&
+          isActive &&
+          (ev.type === "thought_delta" || ev.type === "status" || ev.type === "tool_call");
         return (
           <AgentEventBubble
             key={node.id}
@@ -577,7 +582,7 @@ export function ChatMessageList({
           />
         );
       })}
-      {showStartupPulse && <StreamActivityRow label="Agent 正在启动…" />}
+      {showActivityPulse && <StreamActivityRow label={pulseLabel} />}
       <div ref={bottomRef} className="h-px shrink-0" aria-hidden />
     </div>
   );

@@ -19,7 +19,7 @@ class MemoryOrchestrator:
         if request.session_id:
             result.l1 = self._recall_l1(request)
 
-        if self._l2_enabled(settings):
+        if self._l2_enabled(settings) and request.include_l2:
             result.l2 = self._recall_l2(request)
 
         return result
@@ -142,6 +142,7 @@ def build_tiered_recall_text(
     *,
     goal: str,
     memory: TaskMemory,
+    include_l2: bool = True,
 ) -> str:
     settings = get_settings()
     if not (
@@ -163,6 +164,7 @@ def build_tiered_recall_text(
         l1_top_k=settings.memory_l1_top_k,
         l2_top_k=settings.memory_l2_top_k,
         max_chars=settings.memory_recall_max_chars,
+        include_l2=include_l2,
     )
     result = orchestrator.recall(request)
     parts: list[str] = []
