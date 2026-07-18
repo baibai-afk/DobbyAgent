@@ -247,6 +247,7 @@ Guidelines:
 8. If a tool fails, analyze the error and try a different approach. Do not repeat the same failing call.
 9. When an execution plan is active, call complete_plan_step after each plan step; call finish_task only when the entire goal is done.
 10. When the task is complete (no remaining plan steps), call finish_task with a clear summary.
+11. For simple questions that need no tools, call finish_task with the answer (or reply with FINAL_ANSWER: ...). Do not leave the only answer in private reasoning.
 {multi_agent_section}{web_section}{rag_section}{multimodal_section}
 Available tools: {tool_names}.
 {skills_section}

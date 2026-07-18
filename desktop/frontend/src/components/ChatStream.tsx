@@ -302,7 +302,8 @@ function buildTimeline(items: ChatItem[]): {
   const inserted = new Set<string>();
   const render: TimelineRenderItem[] = [];
 
-  for (const item of items) {
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
     if (item.kind === "user") {
       render.push({ type: "user", id: item.id, content: item.content });
       continue;
@@ -310,6 +311,7 @@ function buildTimeline(items: ChatItem[]): {
 
     applySubagentEvent(cards, item.event, inserted, render);
 
+    if (shouldHideThoughtForFinal(items, index)) continue;
     if (!shouldSkipAgentEvent(item.event)) {
       render.push({ type: "agent", id: item.id, event: item.event });
     }
@@ -328,6 +330,20 @@ export function shouldSkipAgentEvent(ev: AgentEvent): boolean {
   if (ev.type === "tool_call" && SPAWN_TOOLS.has(ev.content)) return true;
   if (ev.type === "plan") return true;
   if (ev.type === "plan_progress") return true;
+  return false;
+}
+
+/** Hide thought bubbles once a final answer exists in the same turn (after last user). */
+function shouldHideThoughtForFinal(items: ChatItem[], index: number): boolean {
+  const item = items[index];
+  if (item.kind !== "agent") return false;
+  const t = item.event.type;
+  if (t !== "thought" && t !== "thought_delta") return false;
+  for (let i = index + 1; i < items.length; i += 1) {
+    const next = items[i];
+    if (next.kind === "user") break;
+    if (next.kind === "agent" && next.event.type === "final") return true;
+  }
   return false;
 }
 
@@ -415,7 +431,9 @@ function AgentEventBubble({
           {streaming && (
             <span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
           )}
-          {TYPE_LABEL[ev.type] || ev.type}
+          {streaming && ev.type === "thought_delta"
+            ? "回答中"
+            : TYPE_LABEL[ev.type] || ev.type}
         </div>
         {COLLAPSIBLE_EVENT_TYPES.has(ev.type) && !streaming && (
           <button

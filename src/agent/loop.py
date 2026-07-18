@@ -480,23 +480,23 @@ class AgentLoop:
                     yield from self._emit_interrupted(mem, step)
                     return
 
-                if content:
+                if content and tool_calls:
+                    # Reasoning alongside tool use stays in the thought channel.
                     event = AgentEvent(type="thought", content=content, metadata={"step": step})
                     mem.record_event(event)
                     yield event
 
                 if _is_final_answer(content) and not tool_calls:
                     if _should_stop_with_goal(mem, complete=True):
-                        final = _final_content(mem, _extract_final_answer(content))
-                        event = AgentEvent(
-                            type="final",
-                            content=final,
-                            metadata={"step": step, "via": "fallback_text"},
+                        yield from _emit_text_as_final(
+                            mem, step, content, via="fallback_text"
                         )
-                        mem.record_event(event)
-                        yield event
                         mem.add_assistant_message(content=content)
                         return
+                    # Intermediate text while a goal is still active: keep as thought.
+                    event = AgentEvent(type="thought", content=content, metadata={"step": step})
+                    mem.record_event(event)
+                    yield event
                     mem.add_assistant_message(content=content)
                     if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
                         mem.resume_step = step + 1
@@ -545,20 +545,12 @@ class AgentLoop:
                     continue
 
                 if content:
-                    if _is_final_answer(content):
-                        if _should_stop_with_goal(mem, complete=True):
-                            final = _final_content(mem, _extract_final_answer(content))
-                            event = AgentEvent(
-                                type="final",
-                                content=final,
-                                metadata={"step": step, "via": "fallback_text"},
-                            )
-                            mem.record_event(event)
-                            yield event
-                            mem.add_assistant_message(content=content)
-                            return
                     mem.add_assistant_message(content=content)
                     if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
+                        # Still working a goal — show this as thought, then continue.
+                        event = AgentEvent(type="thought", content=content, metadata={"step": step})
+                        mem.record_event(event)
+                        yield event
                         mem.resume_step = step + 1
                         yield from self._yield_checkpoint(mem, step)
                         last_step_error = yield from _after_act_step(
@@ -568,19 +560,16 @@ class AgentLoop:
                     if not self.subagent_mode and (yield from _maybe_continue_executing(
                         mem, step, goal, self.registry, self.llm, content=content
                     )):
+                        event = AgentEvent(type="thought", content=content, metadata={"step": step})
+                        mem.record_event(event)
+                        yield event
                         last_step_error = yield from _after_act_step(
                             mem, step, goal, self.registry, self.llm
                         )
                         continue
-                    if self.subagent_mode and content.strip():
-                        final = _final_content(mem, content)
-                        event = AgentEvent(
-                            type="final",
-                            content=final,
-                            metadata={"step": step, "via": "subagent_text"},
-                        )
-                        mem.record_event(event)
-                        yield event
+                    # Direct Q&A / chat reply: surface as the final answer, not "thinking".
+                    via = "subagent_text" if self.subagent_mode else "text_reply"
+                    yield from _emit_text_as_final(mem, step, content, via=via)
                     return
 
                 if _should_stop_with_goal(mem, complete=False):
@@ -1644,6 +1633,31 @@ def _has_pending_execution(mem: TaskMemory) -> bool:
     if mem.subtasks:
         return True
     return False
+
+
+def _text_answer_body(content: str) -> str:
+    text = content.strip()
+    if _is_final_answer(text):
+        return _extract_final_answer(text)
+    return text
+
+
+def _emit_text_as_final(
+    mem: TaskMemory,
+    step: int,
+    content: str,
+    *,
+    via: str = "text_reply",
+) -> Iterator[AgentEvent]:
+    """Promote a plain-text model reply into a user-visible final answer."""
+    final = _final_content(mem, _text_answer_body(content))
+    event = AgentEvent(
+        type="final",
+        content=final,
+        metadata={"step": step, "via": via},
+    )
+    mem.record_event(event)
+    yield event
 
 
 def _should_stop_with_goal(mem: TaskMemory, *, complete: bool) -> bool:
