@@ -26,7 +26,7 @@ class ChatCancelRequest(BaseModel):
 
 
 class SessionCreateRequest(BaseModel):
-    title: str = "New task"
+    title: str = "新建任务"
 
 
 class SkillInitRequest(BaseModel):

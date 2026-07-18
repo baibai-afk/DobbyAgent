@@ -10,7 +10,7 @@ from typing import Any, Iterator
 
 from agent.config import get_settings
 from agent.goal.store import deserialize_goal, serialize_goal
-from agent.memory import AgentEvent, PendingInteraction, TaskMemory
+from agent.memory import AgentEvent, PendingInteraction, TaskMemory, is_placeholder_title
 from agent.ingest.inbox import Attachment
 from agent.reasoning.plan import PlanNode
 
@@ -289,7 +289,36 @@ def list_sessions() -> list[dict[str, Any]]:
             ORDER BY s.updated_at DESC
             """
         ).fetchall()
-    return [dict(row) for row in rows]
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            if is_placeholder_title(str(item.get("title") or "")):
+                derived = _derive_title_from_messages(conn, str(item["id"]))
+                if derived:
+                    item["title"] = derived
+                    conn.execute(
+                        "UPDATE sessions SET title = ? WHERE id = ?",
+                        (derived, item["id"]),
+                    )
+            result.append(item)
+    return result
+
+
+def _derive_title_from_messages(conn: sqlite3.Connection, session_id: str) -> str | None:
+    from agent.memory import title_from_user_text
+
+    for row in conn.execute(
+        "SELECT payload FROM messages WHERE session_id = ? ORDER BY idx",
+        (session_id,),
+    ):
+        try:
+            payload = json.loads(row["payload"])
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict) or payload.get("role") != "user":
+            continue
+        return title_from_user_text(str(payload.get("content", "") or ""))
+    return None
 
 
 def resolve_session_id(prefix: str) -> str:
@@ -350,6 +379,11 @@ def load_session(session_id: str) -> TaskMemory | None:
     )
     mem.saved_message_count = len(messages)
     mem.saved_event_count = len(events)
+    if is_placeholder_title(mem.title):
+        for message in messages:
+            if message.get("role") == "user":
+                mem.maybe_update_title_from_user(str(message.get("content", "")))
+                break
     if meta:
         mem.subtasks = json.loads(meta["subtasks"])
         mem.tool_failures = json.loads(meta["tool_failures"])
@@ -393,7 +427,7 @@ def save_session(memory: TaskMemory, *, force: bool = False) -> None:
     init_db()
     session_id = memory.session_id
     now = time.time()
-    title = memory.title or "New task"
+    title = memory.title or "新建任务"
 
     with _db() as conn:
         existing = conn.execute(

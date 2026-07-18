@@ -102,6 +102,7 @@ export function ChatPage() {
     setMessagesForSession,
     migratePendingMessages,
     clearSessionMessages,
+    bumpSessions,
   } = useChatContext();
   const { target, handleAgentEvent, setPolling, close: closePreview } = usePreview();
   const [input, setInput] = useState("");
@@ -250,7 +251,7 @@ export function ChatPage() {
 
   const ensureSession = async (): Promise<string> => {
     if (sessionId) return sessionId;
-    const row = await createDraftSession("New task");
+    const row = await createDraftSession("新建任务");
     setSessionId(row.session_id);
     activeSessionIdRef.current = row.session_id;
     return row.session_id;
@@ -313,6 +314,7 @@ export function ChatPage() {
     } finally {
       streamAbortRef.current = null;
       setBusy(false);
+      bumpSessions();
     }
   };
 

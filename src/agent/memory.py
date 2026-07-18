@@ -42,6 +42,32 @@ AgentEventType = Literal[
     "plan_progress",
 ]
 
+PLACEHOLDER_TITLES = frozenset({
+    "",
+    "new task",
+    "new chat",
+    "untitled",
+    "新建任务",
+    "新对话",
+    "未命名",
+})
+
+
+def is_placeholder_title(title: str | None) -> bool:
+    if title is None:
+        return True
+    return title.strip().lower() in PLACEHOLDER_TITLES
+
+
+def title_from_user_text(content: str, *, max_len: int = 40) -> str | None:
+    text = content.strip().split("\n", 1)[0].strip()
+    if not text:
+        return None
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1] + "…"
+
+
 @dataclass
 class PendingInteraction:
     kind: Literal["approval", "ask_user"]
@@ -130,8 +156,15 @@ class TaskMemory:
 
     def add_user_message(self, content: str) -> None:
         self.messages.append({"role": "user", "content": content})
-        if self.title is None:
-            self.title = content[:40]
+        self.maybe_update_title_from_user(content)
+
+    def maybe_update_title_from_user(self, content: str) -> None:
+        """Set session title from the first real user message when still a placeholder."""
+        if not is_placeholder_title(self.title):
+            return
+        derived = title_from_user_text(content)
+        if derived:
+            self.title = derived
 
     def add_assistant_message(
         self,

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell, ipcMain, dialog } from "electron";
+import { app, BrowserWindow, shell, ipcMain, dialog, Menu } from "electron";
 import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
@@ -154,6 +154,28 @@ async function createWindow(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  // Drop the default File / Edit / View menu bar (keep a minimal app menu on macOS).
+  if (process.platform === "darwin") {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        {
+          label: app.name,
+          submenu: [
+            { role: "about" },
+            { type: "separator" },
+            { role: "hide" },
+            { role: "hideOthers" },
+            { role: "unhide" },
+            { type: "separator" },
+            { role: "quit" },
+          ],
+        },
+      ])
+    );
+  } else {
+    Menu.setApplicationMenu(null);
+  }
+
   ipcMain.handle("pick-files", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const result = await dialog.showOpenDialog(win!, {

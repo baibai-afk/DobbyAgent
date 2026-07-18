@@ -16,6 +16,14 @@ import { deleteSession, listSessions, createDraftSession } from "../api/client";
 import { useChatContext } from "../context/ChatContext";
 import { OrionLogo } from "../components/OrionLogo";
 
+function displaySessionTitle(title: string | undefined): string {
+  const raw = (title || "").trim();
+  if (!raw || raw.toLowerCase() === "new task" || raw.toLowerCase() === "new chat") {
+    return "新建任务";
+  }
+  return raw;
+}
+
 const NAV = [
   { to: "/", label: "对话", icon: MessageSquare },
   { to: "/skills", label: "技能", icon: Wand2 },
@@ -28,7 +36,8 @@ const NAV = [
 
 export function Sidebar() {
   const navigate = useNavigate();
-  const { sessionId, setSessionId, clearSessionMessages, setPlanMode } = useChatContext();
+  const { sessionId, setSessionId, clearSessionMessages, setPlanMode, sessionsEpoch } =
+    useChatContext();
   const [recent, setRecent] = useState<Array<{ id: string; title: string }>>([]);
   const [query, setQuery] = useState("");
 
@@ -39,13 +48,13 @@ export function Sidebar() {
 
   useEffect(() => {
     reload();
-  }, [sessionId]);
+  }, [sessionId, sessionsEpoch]);
 
   const onNewTask = async () => {
     clearSessionMessages(null);
     setPlanMode(false);
     try {
-      const row = await createDraftSession("New task");
+      const row = await createDraftSession("新建任务");
       setSessionId(row.session_id);
     } catch {
       setSessionId(null);
@@ -133,7 +142,7 @@ export function Sidebar() {
                   sessionId === s.id ? "text-blue-700" : "text-gray-700"
                 }`}
               >
-                {s.title || s.id}
+                {displaySessionTitle(s.title) || s.id}
               </button>
               <button
                 onClick={(e) => void onDeleteTask(s.id, e)}

@@ -36,7 +36,7 @@ def get_runtime(session_id: str) -> SessionRuntime | None:
 def _build_draft_runtime(
     *,
     model: str | None = None,
-    title: str = "New task",
+    title: str = "新建任务",
     prompt_profile: str | None = None,
 ) -> SessionRuntime:
     sid = new_session_id()
@@ -56,7 +56,7 @@ def _build_draft_runtime(
 def create_draft_runtime(
     *,
     model: str | None = None,
-    title: str = "New task",
+    title: str = "新建任务",
     prompt_profile: str | None = None,
 ) -> SessionRuntime:
     runtime = _build_draft_runtime(model=model, title=title, prompt_profile=prompt_profile)

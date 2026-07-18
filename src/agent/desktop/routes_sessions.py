@@ -36,7 +36,7 @@ def api_list_sessions(limit: int = 50) -> list[dict[str, Any]]:
 
 @router.post("/draft")
 def api_draft_session(body: SessionCreateRequest) -> dict[str, str]:
-    title = body.title[:80] or "New task"
+    title = body.title[:80] or "新建任务"
     runtime = create_draft_runtime(title=title)
     return {"session_id": runtime.memory.session_id, "title": title}
 

@@ -39,6 +39,8 @@ type ChatContextValue = {
   ) => void;
   migratePendingMessages: (toSessionId: string) => void;
   clearSessionMessages: (id: string | null) => void;
+  sessionsEpoch: number;
+  bumpSessions: () => void;
 };
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -49,6 +51,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
   const [planMode, setPlanModeState] = useState(false);
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatItem[]>>({});
+  const [sessionsEpoch, setSessionsEpoch] = useState(0);
 
   const setPlanMode = useCallback(
     (enabled: boolean) => {
@@ -118,6 +121,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const bumpSessions = useCallback(() => {
+    setSessionsEpoch((n) => n + 1);
+  }, []);
+
   return (
     <ChatContext.Provider
       value={{
@@ -134,6 +141,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setMessagesForSession,
         migratePendingMessages,
         clearSessionMessages,
+        sessionsEpoch,
+        bumpSessions,
       }}
     >
       {children}

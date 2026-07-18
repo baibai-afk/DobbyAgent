@@ -1393,6 +1393,7 @@ def _prepare_memory(mem: TaskMemory, goal: str, registry: ToolRegistry) -> None:
         mem.add_user_message(full_goal)
     else:
         mem.messages[-1]["content"] = full_goal
+        mem.maybe_update_title_from_user(full_goal)
 
 
 def _recall_include_l2(mem: TaskMemory) -> bool:
