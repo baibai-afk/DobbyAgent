@@ -38,7 +38,7 @@ def api_list_sessions(limit: int = 50) -> list[dict[str, Any]]:
 def api_draft_session(body: SessionCreateRequest) -> dict[str, str]:
     title = body.title[:80] or "新建任务"
     runtime = create_draft_runtime(title=title)
-    return {"session_id": runtime.memory.session_id, "title": title}
+    return {"session_id": runtime.memory.session_id or "", "title": title}
 
 
 @router.post("")
@@ -50,7 +50,12 @@ def api_create_session(body: SessionCreateRequest) -> dict[str, str]:
 def api_session_detail(session_id: str) -> dict[str, Any]:
     detail = get_session_detail(session_id)
     if detail is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+        runtime = get_runtime(session_id)
+        if runtime is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        from agent.session_store import get_session_detail_from_memory
+
+        detail = get_session_detail_from_memory(runtime.memory)
     return detail
 
 

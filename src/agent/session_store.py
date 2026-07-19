@@ -256,18 +256,47 @@ def _session_row_has_content(conn: sqlite3.Connection, session_id: str) -> bool:
     return False
 
 
-def purge_empty_sessions() -> int:
+def purge_empty_sessions(*, grace_seconds: float = 86400.0) -> int:
     init_db()
     removed = 0
+    now = time.time()
     with _db() as conn:
-        rows = conn.execute("SELECT id FROM sessions").fetchall()
+        rows = conn.execute("SELECT id, updated_at FROM sessions").fetchall()
         for row in rows:
             session_id = str(row["id"])
+            updated_at = float(row["updated_at"] or 0)
+            # Keep empty drafts briefly so Desktop can reopen them after refresh.
+            if now - updated_at < grace_seconds:
+                continue
             if _session_row_has_content(conn, session_id):
                 continue
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             removed += 1
     return removed
+
+
+def register_draft_session(session_id: str, title: str = "新建任务") -> None:
+    """Persist an empty session shell so draft ids survive refresh."""
+    init_db()
+    now = time.time()
+    with _db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (title, now, session_id),
+            )
+            return
+        conn.execute(
+            "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (session_id, title, now, now),
+        )
+        conn.execute(
+            "INSERT INTO session_meta (session_id, subtasks, tool_failures) VALUES (?, '[]', '{}')",
+            (session_id,),
+        )
 
 
 def list_sessions() -> list[dict[str, Any]]:
@@ -379,11 +408,22 @@ def load_session(session_id: str) -> TaskMemory | None:
     )
     mem.saved_message_count = len(messages)
     mem.saved_event_count = len(events)
+    stored_title = row["title"]
     if is_placeholder_title(mem.title):
         for message in messages:
             if message.get("role") == "user":
                 mem.maybe_update_title_from_user(str(message.get("content", "")))
                 break
+    if (
+        mem.title
+        and mem.title != stored_title
+        and not is_placeholder_title(mem.title)
+    ):
+        with _db() as conn:
+            conn.execute(
+                "UPDATE sessions SET title = ? WHERE id = ?",
+                (mem.title, session_id),
+            )
     if meta:
         mem.subtasks = json.loads(meta["subtasks"])
         mem.tool_failures = json.loads(meta["tool_failures"])
@@ -524,8 +564,11 @@ def get_session_detail(session_id: str) -> dict[str, Any] | None:
     memory = load_session(session_id)
     if memory is None:
         return None
+    return get_session_detail_from_memory(memory)
 
-    # Rebuild user turns from messages/events
+
+def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
+    session_id = memory.session_id or ""
     turns: list[dict[str, Any]] = []
     user_messages = [m["content"] for m in memory.messages if m.get("role") == "user"]
     agent_event_groups: list[list[AgentEvent]] = []
@@ -536,7 +579,7 @@ def get_session_detail(session_id: str) -> dict[str, Any] | None:
             current_group.append(event)
             agent_event_groups.append(current_group)
             current_group = []
-        elif event.type in {"error", "step_limit"}:
+        elif event.type in {"error", "step_limit", "interrupted"}:
             current_group.append(event)
             agent_event_groups.append(current_group)
             current_group = []
@@ -575,8 +618,33 @@ def get_session_detail(session_id: str) -> dict[str, Any] | None:
         "session_id": session_id,
         "title": memory.title,
         "turns": turns,
+        "pending": _pending_public(memory.pending),
         "events": [
             {"type": e.type, "content": e.content, "metadata": e.metadata}
             for e in memory.events
         ],
+    }
+
+
+def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None:
+    if pending is None:
+        return None
+    tool_call = pending.tool_call or {}
+    arguments = tool_call.get("arguments", {}) or {}
+    warning = None
+    tool_name = tool_call.get("name")
+    if pending.kind == "approval" and tool_name == "run_command":
+        try:
+            from agent.approval import command_risk_warning
+
+            warning = command_risk_warning(str(arguments.get("command", "")))
+        except Exception:
+            warning = None
+    return {
+        "type": "paused",
+        "kind": pending.kind,
+        "tool": tool_name,
+        "arguments": arguments if isinstance(arguments, dict) else {},
+        "question": arguments.get("question") if isinstance(arguments, dict) else None,
+        "warning": warning,
     }

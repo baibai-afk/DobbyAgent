@@ -46,12 +46,41 @@ type ChatContextValue = {
 const ChatContext = createContext<ChatContextValue | null>(null);
 
 export function ChatProvider({ children }: { children: ReactNode }) {
-  const [sessionId, setSessionIdState] = useState<string | null>(null);
+  const [sessionId, setSessionIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("orion_session_id");
+    } catch {
+      return null;
+    }
+  });
   const [model, setModel] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("auto");
   const [planMode, setPlanModeState] = useState(false);
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatItem[]>>({});
   const [sessionsEpoch, setSessionsEpoch] = useState(0);
+
+  useEffect(() => {
+    const stored = sessionId;
+    if (!stored) return;
+    let cancelled = false;
+    import("../api/client")
+      .then(({ getSessionDetail }) => getSessionDetail(stored))
+      .then(() => {
+        /* valid */
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSessionIdState(null);
+        try {
+          localStorage.removeItem("orion_session_id");
+        } catch {
+          /* ignore */
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const setPlanMode = useCallback(
     (enabled: boolean) => {

@@ -248,7 +248,7 @@ class TaskMemory:
             text = f"Plan progress ({done}/{total} done). Current node: {current}"
         for msg in reversed(self.messages):
             if msg.get("role") == "assistant" and str(msg.get("content", "")).startswith(
-                "Plan progress:"
+                "Plan progress"
             ):
                 msg["content"] = text
                 self.invalidate_llm_view()

@@ -67,6 +67,7 @@ export function Sidebar() {
     if (!window.confirm("确定删除该任务？")) return;
     try {
       await deleteSession(id);
+      clearSessionMessages(id);
       if (sessionId === id) setSessionId(null);
       reload();
     } catch {
@@ -74,9 +75,13 @@ export function Sidebar() {
     }
   };
 
-  const filtered = recent.filter((s) =>
-    (s.title || "").toLowerCase().includes(query.toLowerCase())
-  );
+  const q = query.trim().toLowerCase();
+  const filtered = recent.filter((s) => {
+    if (!q) return true;
+    const raw = (s.title || "").toLowerCase();
+    const display = displaySessionTitle(s.title).toLowerCase();
+    return raw.includes(q) || display.includes(q) || s.id.toLowerCase().includes(q);
+  });
 
   return (
     <aside className="w-64 shrink-0 flex flex-col border-r border-border bg-[#FAFBFC] h-full">

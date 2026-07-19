@@ -572,16 +572,10 @@ class AgentLoop:
                     yield from _emit_text_as_final(mem, step, content, via=via)
                     return
 
-                if _should_stop_with_goal(mem, complete=False):
-                    event = AgentEvent(
-                        type="final",
-                        content=_final_content(mem, content),
-                        metadata={"step": step, "implicit": True},
-                    )
-                    mem.record_event(event)
-                    yield event
-                    mem.add_assistant_message(content=content)
-                    return
+                # Empty model output
+                if content.strip() == "" and _should_stop_with_goal(mem, complete=False):
+                    # Do not emit empty final — treat as error unless continuing.
+                    pass
 
                 mem.add_assistant_message(content=content)
                 if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=False)):
@@ -937,6 +931,14 @@ class AgentLoop:
 
         while True:
             if _is_cancelled(mem):
+                # Drain worker so it cannot mutate memory after we return.
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+                thread.join(timeout=max(0.1, deadline - time.monotonic()))
                 yield from self._emit_interrupted(mem, step)
                 out["cancelled"] = True
                 return
@@ -1681,7 +1683,7 @@ def _goal_auto_resume(
 ) -> Iterator[AgentEvent]:
     decision = evaluate_continuation(
         mem,
-        had_tool_calls=finish_called,
+        had_tool_calls=_had_tool_activity(mem) or bool(mem.last_step_tool_names),
         finish_called=finish_called,
         premature_stop=True,
         step_limit_reached=step_limit_reached,

@@ -62,7 +62,27 @@ def create_draft_runtime(
     runtime = _build_draft_runtime(model=model, title=title, prompt_profile=prompt_profile)
     with _global_lock:
         _runtimes[runtime.memory.session_id] = runtime
+    from agent.session_store import register_draft_session
+
+    if runtime.memory.session_id:
+        register_draft_session(runtime.memory.session_id, title=title)
     return runtime
+
+
+class SessionBusyError(RuntimeError):
+    """Raised when a session already has an active agent stream."""
+
+
+def claim_runtime_run(runtime: SessionRuntime) -> None:
+    """Atomically mark a session as running, or raise if already busy."""
+    with runtime.lock:
+        if runtime.running:
+            raise SessionBusyError("Session is already running")
+        runtime.running = True
+
+
+def ensure_runtime_idle(runtime: SessionRuntime) -> None:
+    claim_runtime_run(runtime)
 
 
 def get_or_create_runtime(
@@ -86,6 +106,13 @@ def get_or_create_runtime(
         else:
             runtime = _build_draft_runtime(model=model, prompt_profile=prompt_profile)
             _runtimes[runtime.memory.session_id] = runtime
+            from agent.session_store import register_draft_session
+
+            if runtime.memory.session_id:
+                register_draft_session(
+                    runtime.memory.session_id,
+                    title=runtime.memory.title or "新建任务",
+                )
 
     if model:
         runtime.agent.llm.model = model
@@ -122,50 +149,49 @@ async def stream_agent_events(
     loop = asyncio.get_event_loop()
 
     def worker() -> None:
-        paused_mid_stream = False
         try:
             with runtime.lock:
-                runtime.running = True
-                runtime.memory.cancel_event = threading.Event()
+                if runtime.memory.cancel_event is None:
+                    runtime.memory.cancel_event = threading.Event()
                 runtime.memory.subagent_event_sink = lambda ev: asyncio.run_coroutine_threadsafe(
                     queue.put(ev), loop
                 ).result()
-                for event in runtime.agent.run_stream(
-                    goal,
-                    memory=runtime.memory,
-                    resume=resume,
-                    plan_mode=plan_mode,
-                ):
-                    asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
-                    if runtime.memory.pending is not None:
-                        paused_mid_stream = True
-                        pending = runtime.memory.pending
-                        tool_call = pending.tool_call
-                        tool_name = tool_call.get("name")
-                        arguments = tool_call.get("arguments", {}) or {}
-                        warning: str | None = None
-                        if pending.kind == "approval" and tool_name == "run_command":
-                            from agent.approval import command_risk_warning
+            for event in runtime.agent.run_stream(
+                goal,
+                memory=runtime.memory,
+                resume=resume,
+                plan_mode=plan_mode,
+            ):
+                asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
+                if runtime.memory.pending is not None:
+                    pending = runtime.memory.pending
+                    tool_call = pending.tool_call
+                    tool_name = tool_call.get("name")
+                    arguments = tool_call.get("arguments", {}) or {}
+                    warning: str | None = None
+                    if pending.kind == "approval" and tool_name == "run_command":
+                        from agent.approval import command_risk_warning
 
-                            warning = command_risk_warning(str(arguments.get("command", "")))
-                        paused = {
-                            "type": "paused",
-                            "kind": pending.kind,
-                            "tool": tool_name,
-                            "arguments": arguments,
-                            "question": arguments.get("question") if isinstance(arguments, dict) else None,
-                            "warning": warning,
-                        }
-                        asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
-                        break
+                        warning = command_risk_warning(str(arguments.get("command", "")))
+                    paused = {
+                        "type": "paused",
+                        "kind": pending.kind,
+                        "tool": tool_name,
+                        "arguments": arguments,
+                        "question": arguments.get("question") if isinstance(arguments, dict) else None,
+                        "warning": warning,
+                    }
+                    asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
+                    break
             save_session(runtime.memory, force=True)
         except Exception as exc:
             err = AgentEvent(type="error", content=str(exc), metadata={})
             asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
         finally:
             runtime.memory.subagent_event_sink = None
-            runtime.memory.cancel_event = None
-            runtime.running = False
+            with runtime.lock:
+                runtime.running = False
+                runtime.memory.cancel_event = None
             asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
 
     threading.Thread(target=worker, daemon=True).start()

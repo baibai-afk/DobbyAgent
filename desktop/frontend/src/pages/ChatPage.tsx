@@ -43,6 +43,7 @@ function nextItemId(prefix: string): string {
 
 function sessionDetailToChatItems(detail: {
   turns: Array<{ role: string; content: string; events?: AgentEvent[] }>;
+  pending?: PausedPayload | null;
 }): ChatItem[] {
   const items: ChatItem[] = [];
   let at = Date.now() - (detail.turns.length + 1) * 1000;
@@ -71,13 +72,14 @@ function sessionDetailToChatItems(detail: {
         ["final", "error", "step_limit", "interrupted"].includes(ev.type)
       );
       if (!hasFinal && !hasTerminal) {
+        // Backend strips final from events but keeps answer in turn.content.
         items.push({
           kind: "agent",
           id: nextItemId("agent"),
           event: {
-            type: "interrupted",
+            type: "final",
             content: String(turn.content),
-            metadata: { incomplete: true },
+            metadata: { via: "session_detail" },
           },
           at: (at += 1),
         });
@@ -85,6 +87,24 @@ function sessionDetailToChatItems(detail: {
     }
   }
   return items;
+}
+
+function pendingToPaused(pending: unknown): PausedPayload | null {
+  if (!pending || typeof pending !== "object") return null;
+  const p = pending as Record<string, unknown>;
+  const kind = p.kind;
+  if (kind !== "approval" && kind !== "ask_user") return null;
+  return {
+    type: "paused",
+    kind,
+    tool: typeof p.tool === "string" ? p.tool : undefined,
+    arguments:
+      p.arguments && typeof p.arguments === "object"
+        ? (p.arguments as Record<string, unknown>)
+        : undefined,
+    question: typeof p.question === "string" ? p.question : undefined,
+    warning: typeof p.warning === "string" ? p.warning : p.warning === null ? null : undefined,
+  };
 }
 
 export function ChatPage() {
@@ -116,6 +136,7 @@ export function ChatPage() {
   const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
   const [goalStatus, setGoalStatus] = useState("");
   const activeSessionIdRef = useRef<string | null>(sessionId);
+  const streamingSessionIdRef = useRef<string | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const lastEventAtRef = useRef(0);
@@ -124,26 +145,42 @@ export function ChatPage() {
   useEffect(() => {
     const prev = prevSessionIdRef.current;
     prevSessionIdRef.current = sessionId;
-    activeSessionIdRef.current = sessionId;
+    // View session only — do not retarget an in-flight stream.
+    if (!streamingSessionIdRef.current) {
+      activeSessionIdRef.current = sessionId;
+    }
     setSessionGoal(null);
     setGoalStatus("");
 
     if (sessionId === null) {
-      // Only clear pending buffer when explicitly switching away from a session (新建任务).
       if (prev !== null) {
         clearSessionMessages(null);
       }
       setPaused(null);
       closePreview();
+      // Leaving to new task while streaming: abort so events don't write wrong bucket.
+      if (streamingSessionIdRef.current && busy) {
+        const streamSid = streamingSessionIdRef.current;
+        streamAbortRef.current?.abort();
+        void cancelChat(streamSid).catch(() => {});
+      }
       return;
     }
-
-    if (busy) return;
 
     const sessionChanged = prev !== null && prev !== sessionId;
     if (sessionChanged) {
       setPaused(null);
-    } else if (messages.length > 0) {
+      if (streamingSessionIdRef.current && streamingSessionIdRef.current !== sessionId && busy) {
+        const streamSid = streamingSessionIdRef.current;
+        streamAbortRef.current?.abort();
+        void cancelChat(streamSid).catch(() => {});
+      }
+    }
+
+    if (busy && streamingSessionIdRef.current === sessionId) return;
+    if (busy && streamingSessionIdRef.current && streamingSessionIdRef.current !== sessionId) {
+      // Viewing another session while one streams — still load detail for the view.
+    } else if (!sessionChanged && messages.length > 0) {
       return;
     }
 
@@ -151,12 +188,19 @@ export function ChatPage() {
     getSessionDetail(sessionId)
       .then((detail) => {
         if (cancelled) return;
+        if (activeSessionIdRef.current !== sessionId && streamingSessionIdRef.current !== sessionId) {
+          // View may have changed; only apply if still viewing this session.
+          if (prevSessionIdRef.current !== sessionId) return;
+        }
         setMessages((current) => {
           if (!sessionChanged && current.length > 0) return current;
           const loaded = sessionDetailToChatItems(detail);
           return loaded.length > 0 ? loaded : current;
         });
-        setPaused(null);
+        const restored = pendingToPaused(
+          (detail as { pending?: unknown }).pending ?? null
+        );
+        setPaused(restored);
       })
       .catch(() => {
         if (!cancelled && sessionChanged) {
@@ -259,7 +303,8 @@ export function ChatPage() {
 
   const appendAgentEvent = useCallback(
     (ev: AgentEvent) => {
-      const targetSessionId = activeSessionIdRef.current ?? sessionId;
+      const targetSessionId =
+        streamingSessionIdRef.current ?? activeSessionIdRef.current ?? sessionId;
       lastEventAtRef.current = Date.now();
       setIdleFallback(false);
       setMessagesForSession(targetSessionId, (prev) => mergeAgentEventIntoMessages(prev, ev));
@@ -279,6 +324,7 @@ export function ChatPage() {
 
   const consumeStream = async (
     gen: AsyncGenerator<{ event: string; data: unknown }>,
+    abort: AbortController,
     reloadGoalAfterSession = false
   ) => {
     try {
@@ -287,6 +333,7 @@ export function ChatPage() {
           const data = frame.data as { session_id?: string };
           if (data.session_id) {
             migratePendingMessages(data.session_id);
+            streamingSessionIdRef.current = data.session_id;
             activeSessionIdRef.current = data.session_id;
             setSessionId(data.session_id);
             if (reloadGoalAfterSession) {
@@ -297,7 +344,9 @@ export function ChatPage() {
         }
         if (frame.event === "paused") {
           setPaused(frame.data as PausedPayload);
-          setBusy(false);
+          if (streamAbortRef.current === abort) {
+            setBusy(false);
+          }
           break;
         }
         if (frame.event === "done") break;
@@ -312,9 +361,12 @@ export function ChatPage() {
         appendAgentEvent({ type: "error", content: String(err) });
       }
     } finally {
-      streamAbortRef.current = null;
-      setBusy(false);
-      bumpSessions();
+      if (streamAbortRef.current === abort) {
+        streamAbortRef.current = null;
+        streamingSessionIdRef.current = null;
+        setBusy(false);
+        bumpSessions();
+      }
     }
   };
 
@@ -323,16 +375,23 @@ export function ChatPage() {
     if (!text || busy) return;
     const useGoalMode = chatMode === "goal";
     setInput("");
-    setBusy(true);
     setPaused(null);
     setAttachMsg("");
     lastEventAtRef.current = Date.now();
     setIdleFallback(false);
 
     let streamSessionId = sessionId;
-    if (!streamSessionId) {
-      streamSessionId = await ensureSession();
+    try {
+      if (!streamSessionId) {
+        streamSessionId = await ensureSession();
+      }
+    } catch (e) {
+      setAttachMsg(String(e));
+      return;
     }
+
+    setBusy(true);
+    streamingSessionIdRef.current = streamSessionId;
     activeSessionIdRef.current = streamSessionId;
 
     setMessagesForSession(streamSessionId, (prev) => [
@@ -355,19 +414,27 @@ export function ChatPage() {
           },
           abort.signal
         ),
+        abort,
         useGoalMode
       );
       await reloadGoal();
     } catch (e) {
       appendAgentEvent({ type: "error", content: String(e) });
+      if (streamAbortRef.current === abort) {
+        setBusy(false);
+        streamAbortRef.current = null;
+        streamingSessionIdRef.current = null;
+      }
     }
   };
 
   const resume = async (body: { approved?: boolean; answer?: string }) => {
-    const sid = activeSessionIdRef.current || sessionId;
+    const sid = streamingSessionIdRef.current || activeSessionIdRef.current || sessionId;
     if (!sid) return;
     setBusy(true);
     setPaused(null);
+    streamingSessionIdRef.current = sid;
+    activeSessionIdRef.current = sid;
     streamAbortRef.current?.abort();
     const abort = new AbortController();
     streamAbortRef.current = abort;
@@ -380,16 +447,22 @@ export function ChatPage() {
             answer: body.answer,
           },
           abort.signal
-        )
+        ),
+        abort
       );
       await reloadGoal();
     } catch (e) {
       appendAgentEvent({ type: "error", content: String(e) });
+      if (streamAbortRef.current === abort) {
+        setBusy(false);
+        streamAbortRef.current = null;
+        streamingSessionIdRef.current = null;
+      }
     }
   };
 
   const onCancel = async () => {
-    const sid = activeSessionIdRef.current || sessionId;
+    const sid = streamingSessionIdRef.current || activeSessionIdRef.current || sessionId;
     if (!sid || !busy) return;
     streamAbortRef.current?.abort();
     try {

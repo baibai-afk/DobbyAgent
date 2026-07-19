@@ -6,7 +6,14 @@ from fastapi.responses import StreamingResponse
 
 from agent.branding import APP_NAME
 from agent.config import get_settings
-from agent.desktop.chat import cancel_session, get_or_create_runtime, resume_session, stream_agent_events
+from agent.desktop.chat import (
+    SessionBusyError,
+    cancel_session,
+    ensure_runtime_idle,
+    get_or_create_runtime,
+    resume_session,
+    stream_agent_events,
+)
 from agent.desktop.routes_goal import prepare_turn_goal, router as goal_router
 from agent.desktop.routes_kb import router as kb_router
 from agent.desktop.routes_memory import router as memory_router
@@ -44,6 +51,9 @@ def create_app() -> FastAPI:
                 model=body.model,
                 prompt_profile=body.prompt_profile,
             )
+            ensure_runtime_idle(runtime)
+        except SessionBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -84,6 +94,9 @@ def create_app() -> FastAPI:
                 approved=body.approved,
                 answer=body.answer,
             )
+            ensure_runtime_idle(runtime)
+        except SessionBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

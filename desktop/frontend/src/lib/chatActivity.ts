@@ -19,7 +19,8 @@ function planProgressFromItems(items: ChatItem[]): {
       const total = Number(meta.subtask_total) || 0;
       const done = Number(meta.completed_index) || 0;
       const subtasks = Array.isArray(meta.subtasks) ? (meta.subtasks as string[]) : [];
-      const task = subtasks[0] || "";
+      const idx = Math.min(Math.max(done, 0), Math.max(subtasks.length - 1, 0));
+      const task = subtasks[idx] || "";
       if (!total) return null;
       return { current: Math.min(done + 1, total), total, task };
     }

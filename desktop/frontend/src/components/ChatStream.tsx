@@ -45,7 +45,8 @@ function derivePlanProgress(items: ChatItem[]): {
       const total = Number(meta.subtask_total) || 0;
       const done = Number(meta.completed_index) || 0;
       const subtasks = Array.isArray(meta.subtasks) ? (meta.subtasks as string[]) : [];
-      const task = subtasks[0] || "";
+      const idx = Math.min(Math.max(done, 0), Math.max(subtasks.length - 1, 0));
+      const task = subtasks[idx] || "";
       if (!total) return null;
       return { current: Math.min(done + 1, total), total, task };
     }
@@ -163,7 +164,11 @@ function applySubagentEvent(
   };
 
   const rekeyCard = (oldKey: string, newKey: string) => {
-    if (oldKey === newKey || !cards.has(newKey)) return;
+    if (oldKey === newKey || !cards.has(oldKey)) return;
+    const card = cards.get(oldKey);
+    if (!card) return;
+    cards.delete(oldKey);
+    cards.set(newKey, { ...card, key: newKey });
     if (inserted.has(oldKey)) {
       inserted.delete(oldKey);
       inserted.add(newKey);
