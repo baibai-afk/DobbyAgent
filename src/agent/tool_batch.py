@@ -9,6 +9,8 @@ __all__ = ["PARALLEL_SAFE_TOOLS", "collect_parallel_batch"]
 def collect_parallel_batch(
     tool_calls: list[dict],
     start_index: int,
+    *,
+    trusted_tools: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[dict], int]:
     settings = get_settings()
     batch: list[dict] = []
@@ -22,6 +24,7 @@ def collect_parallel_batch(
             name,
             require_approval=settings.require_tool_approval,
             arguments=call["arguments"],
+            trusted_tools=trusted_tools,
         ):
             break
         if name not in PARALLEL_SAFE_TOOLS:

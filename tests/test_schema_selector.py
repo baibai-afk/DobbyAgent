@@ -56,23 +56,74 @@ class TestSchemaSelector(unittest.TestCase):
             self.assertIn("finish_task", names)
             self.assertEqual(len([n for n in names if n.startswith("mcp_")]), 1)
 
-    def test_code_keywords_add_write_tools(self) -> None:
-        registry = self._registry(["read_file", "write_file", "finish_task"])
-        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
-            settings = mock_settings.return_value
-            settings.schema_mcp_max_tools = 8
-            settings.multi_agent_enabled = False
-            settings.schedule_enabled = False
-            settings.rag_enabled = False
-            settings.cross_memory_enabled = False
-            settings.templates_enabled = False
-            settings.web_search_enabled = False
-            settings.browser_enabled = False
+    def _code_settings(self, mock_settings: MagicMock) -> None:
+        settings = mock_settings.return_value
+        settings.schema_mcp_max_tools = 8
+        settings.multi_agent_enabled = False
+        settings.schedule_enabled = False
+        settings.rag_enabled = False
+        settings.cross_memory_enabled = False
+        settings.templates_enabled = False
+        settings.web_search_enabled = False
+        settings.browser_enabled = False
+        settings.math_tools_enabled = False
+        settings.sqlite_tools_enabled = False
 
+    def test_code_keywords_add_write_tools(self) -> None:
+        registry = self._registry(["read_file", "write_file", "run_command", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
             names = select_tool_names(
                 registry=registry,
                 step=1,
                 goal="fix the bug in code",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("write_file", names)
+
+    def test_chinese_fix_bug_includes_code_tools(self) -> None:
+        registry = self._registry(["read_file", "write_file", "run_command", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="修这个 bug",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("write_file", names)
+            self.assertIn("run_command", names)
+
+    def test_chinese_write_script_includes_code_tools(self) -> None:
+        registry = self._registry(["read_file", "write_file", "run_command", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="写个脚本处理日志",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("write_file", names)
+            self.assertIn("run_command", names)
+
+    def test_path_hint_includes_code_tools(self) -> None:
+        registry = self._registry(["read_file", "write_file", "run_command", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="看看 src/agent/loop.py",
                 loaded_skills=[],
                 recent_tool_names=[],
                 subagent_depth=0,

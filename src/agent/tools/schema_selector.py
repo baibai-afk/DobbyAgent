@@ -53,20 +53,80 @@ SQLITE_TOOLS = frozenset({"query_sqlite", "execute_sqlite"})
 SPREADSHEET_TOOLS = frozenset({"write_spreadsheet"})
 
 CODE_KEYWORDS = re.compile(
-    r"\b(fix|implement|edit|write|code|refactor|bug|test|pytest|build)\b",
+    r"(?:"
+    r"\b(fix|implement|edit|write|code|refactor|bug|test|pytest|build)\b"
+    r"|修复|实现|代码|重构|编写|改代码|写代码|修bug|修这个|写个脚本|写脚本|改文件|改下|改一下"
+    r")",
     re.I,
 )
 RESEARCH_KEYWORDS = re.compile(
-    r"\b(search|find|research|browse|read|explore|investigate|summarize|report)\b",
+    r"(?:"
+    r"\b(search|find|research|browse|read|explore|investigate|summarize|report)\b"
+    r"|搜索|查找|调研|浏览|阅读|探索|调查|总结|报告|检索"
+    r")",
     re.I,
 )
-SCHEDULE_KEYWORDS = re.compile(r"\b(schedule|cron|daily|weekly|recurring|automate)\b", re.I)
-RAG_KEYWORDS = re.compile(r"\b(documentation|docs|semantic|meaning|explain)\b", re.I)
-MEMORY_KEYWORDS = re.compile(r"\b(remember|memory|preference|convention)\b", re.I)
-TEMPLATE_KEYWORDS = re.compile(r"\b(template|pack|import)\b", re.I)
-MATH_KEYWORDS = re.compile(r"\b(calculate|math|average|mean|median|statistics|sum|sqrt)\b", re.I)
-SQL_KEYWORDS = re.compile(r"\b(sql|sqlite|database|query|select|table)\b", re.I)
-SPREADSHEET_KEYWORDS = re.compile(r"\b(excel|xlsx|csv|spreadsheet|worksheet)\b", re.I)
+SCHEDULE_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(schedule|cron|daily|weekly|recurring|automate)\b"
+    r"|定时|周期|每天|每周|自动化|计划任务"
+    r")",
+    re.I,
+)
+RAG_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(documentation|docs|semantic|meaning|explain)\b"
+    r"|文档|语义|含义|解释说明"
+    r")",
+    re.I,
+)
+MEMORY_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(remember|memory|preference|convention)\b"
+    r"|记住|记忆|偏好|约定"
+    r")",
+    re.I,
+)
+TEMPLATE_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(template|pack|import)\b"
+    r"|模板|导入模板"
+    r")",
+    re.I,
+)
+MATH_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(calculate|math|average|mean|median|statistics|sum|sqrt)\b"
+    r"|计算|平均|中位数|统计|求和"
+    r")",
+    re.I,
+)
+SQL_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(sql|sqlite|database|query|select|table)\b"
+    r"|数据库|查表|查询表"
+    r")",
+    re.I,
+)
+SPREADSHEET_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(excel|xlsx|csv|spreadsheet|worksheet)\b"
+    r"|表格|电子表格|工作表"
+    r")",
+    re.I,
+)
+
+# Paths / extensions strongly imply coding work.
+CODE_PATH_HINTS = re.compile(
+    r"(?:"
+    r"\.(?:py|ts|tsx|js|jsx|go|rs|java|kt|c|cpp|h|cs|rb|php|swift)"
+    r"|[/\\]src[/\\]|[/\\]tests?[/\\]"
+    r")",
+    re.I,
+)
+# Short Chinese edit verbs when combined with file-ish context are handled via CODE_KEYWORDS;
+# standalone short verbs that often mean "change code".
+CODE_EDIT_VERBS = re.compile(r"(改|写|修|编)(一下|下|个|这个|那个)?(文件|代码|脚本|bug|函数|模块)?")
 
 
 def select_tool_names(
@@ -94,7 +154,13 @@ def select_tool_names(
         selected.update(SKILL_TOOLS & available)
 
     goal_text = goal or ""
-    if CODE_KEYWORDS.search(goal_text) or step > 1 and any(n in CODE_TOOLS for n in recent_tool_names):
+    wants_code = (
+        bool(CODE_KEYWORDS.search(goal_text))
+        or bool(CODE_PATH_HINTS.search(goal_text))
+        or bool(CODE_EDIT_VERBS.search(goal_text))
+        or (step > 1 and any(n in CODE_TOOLS for n in recent_tool_names))
+    )
+    if wants_code:
         selected.update(CODE_TOOLS & available)
 
     if RESEARCH_KEYWORDS.search(goal_text) or any(n in WEB_TOOLS for n in recent_tool_names):

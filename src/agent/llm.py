@@ -43,18 +43,22 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         *,
         memory: Any | None = None,
+        prepared: bool = False,
     ) -> dict[str, Any]:
         settings = get_settings()
-        if memory is not None:
-            source_repaired = repair_tool_call_messages(messages)
-            if repair_changed_messages(messages, source_repaired):
-                memory.messages = source_repaired
-                memory.invalidate_llm_view()
-                messages = memory.messages
-        prepared = prepare_messages_for_tool_api(messages)
+        if prepared:
+            prepared_messages = messages
+        else:
+            if memory is not None:
+                source_repaired = repair_tool_call_messages(messages)
+                if repair_changed_messages(messages, source_repaired):
+                    memory.messages = source_repaired
+                    memory.invalidate_llm_view()
+                    messages = memory.messages
+            prepared_messages = prepare_messages_for_tool_api(messages)
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": prepared,
+            "messages": prepared_messages,
             "timeout": settings.llm_timeout,
             "num_retries": settings.llm_retries,
         }
@@ -82,6 +86,9 @@ class LLMClient:
             else:
                 raise RuntimeError(_friendly_llm_error(exc, self.model)) from exc
 
+        if is_cancelled(memory):
+            raise RuntimeError("Cancelled")
+
         message = response.choices[0].message
         usage = _extract_usage(response)
         cost = _extract_cost(response)
@@ -98,18 +105,22 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         *,
         memory: Any | None = None,
+        prepared: bool = False,
     ) -> Iterator[StreamChunk]:
         settings = get_settings()
-        if memory is not None:
-            source_repaired = repair_tool_call_messages(messages)
-            if repair_changed_messages(messages, source_repaired):
-                memory.messages = source_repaired
-                memory.invalidate_llm_view()
-                messages = memory.messages
-        prepared = prepare_messages_for_tool_api(messages)
+        if prepared:
+            prepared_messages = messages
+        else:
+            if memory is not None:
+                source_repaired = repair_tool_call_messages(messages)
+                if repair_changed_messages(messages, source_repaired):
+                    memory.messages = source_repaired
+                    memory.invalidate_llm_view()
+                    messages = memory.messages
+            prepared_messages = prepare_messages_for_tool_api(messages)
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": prepared,
+            "messages": prepared_messages,
             "timeout": settings.llm_timeout,
             "num_retries": settings.llm_retries,
             "stream": True,
@@ -142,31 +153,40 @@ class LLMClient:
         tool_acc: dict[int, dict[str, Any]] = {}
         last_chunk: Any = None
 
-        for chunk in response:
-            if is_cancelled(memory):
-                return
-            last_chunk = chunk
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta.content:
-                content_parts.append(delta.content)
-                yield StreamChunk(text=delta.content)
-            if getattr(delta, "tool_calls", None):
-                for tc in delta.tool_calls:
-                    idx = int(getattr(tc, "index", 0) or 0)
-                    entry = tool_acc.setdefault(
-                        idx,
-                        {"id": "", "function": {"name": "", "arguments": ""}},
-                    )
-                    if getattr(tc, "id", None):
-                        entry["id"] = tc.id
-                    fn = getattr(tc, "function", None)
-                    if fn is not None:
-                        if getattr(fn, "name", None):
-                            entry["function"]["name"] += fn.name
-                        if getattr(fn, "arguments", None):
-                            entry["function"]["arguments"] += fn.arguments
+        try:
+            for chunk in response:
+                if is_cancelled(memory):
+                    _close_llm_stream(response)
+                    return
+                last_chunk = chunk
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    content_parts.append(delta.content)
+                    yield StreamChunk(text=delta.content)
+                if getattr(delta, "tool_calls", None):
+                    for tc in delta.tool_calls:
+                        idx = int(getattr(tc, "index", 0) or 0)
+                        entry = tool_acc.setdefault(
+                            idx,
+                            {"id": "", "function": {"name": "", "arguments": ""}},
+                        )
+                        if getattr(tc, "id", None):
+                            entry["id"] = tc.id
+                        fn = getattr(tc, "function", None)
+                        if fn is not None:
+                            if getattr(fn, "name", None):
+                                entry["function"]["name"] += fn.name
+                            if getattr(fn, "arguments", None):
+                                entry["function"]["arguments"] += fn.arguments
+        except GeneratorExit:
+            _close_llm_stream(response)
+            raise
+
+        if is_cancelled(memory):
+            _close_llm_stream(response)
+            return
 
         message = _build_streamed_message(content_parts, tool_acc)
         usage = _extract_usage(last_chunk) if last_chunk is not None else {}
@@ -251,6 +271,22 @@ async def astream_text(
         delta = chunk.choices[0].delta
         if delta.content:
             yield delta.content
+
+
+def _close_llm_stream(response: Any) -> None:
+    close = getattr(response, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+        return
+    aclose = getattr(response, "aclose", None)
+    if callable(aclose):
+        try:
+            aclose()
+        except Exception:
+            pass
 
 
 def _normalize_tool_calls(message: Any) -> list[dict[str, Any]]:

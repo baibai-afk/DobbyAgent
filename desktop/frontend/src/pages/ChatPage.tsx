@@ -327,6 +327,22 @@ export function ChatPage() {
     abort: AbortController,
     reloadGoalAfterSession = false
   ) => {
+    const recoverAfterDrop = async (sid: string) => {
+      const started = Date.now();
+      let detail = await getSessionDetail(sid);
+      while (detail.running && Date.now() - started < 60_000) {
+        if (abort.signal.aborted) return detail;
+        await new Promise((r) => setTimeout(r, 2000));
+        detail = await getSessionDetail(sid);
+      }
+      const loaded = sessionDetailToChatItems(detail);
+      setMessagesForSession(sid, () => loaded);
+      const paused = pendingToPaused(detail.pending);
+      if (paused) setPaused(paused);
+      else setPaused(null);
+      return detail;
+    };
+
     try {
       for await (const frame of gen) {
         if (frame.event === "session") {
@@ -358,7 +374,16 @@ export function ChatPage() {
     } catch (e) {
       const err = e as Error;
       if (err.name !== "AbortError") {
-        appendAgentEvent({ type: "error", content: String(err) });
+        const sid = streamingSessionIdRef.current || activeSessionIdRef.current || sessionId;
+        if (sid) {
+          try {
+            await recoverAfterDrop(sid);
+          } catch {
+            appendAgentEvent({ type: "error", content: String(err) });
+          }
+        } else {
+          appendAgentEvent({ type: "error", content: String(err) });
+        }
       }
     } finally {
       if (streamAbortRef.current === abort) {

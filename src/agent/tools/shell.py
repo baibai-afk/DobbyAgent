@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -29,6 +30,14 @@ def _validate_command(command: str) -> ToolResult | None:
     if _is_dangerous(command):
         return ToolResult(success=False, output="Command blocked for safety reasons.")
     return None
+
+
+def _emit_output(memory: Any, text: str) -> None:
+    if not text or memory is None:
+        return
+    emit = getattr(memory, "emit_tool_output", None)
+    if callable(emit):
+        emit(text, tool="run_command")
 
 
 class RunCommandTool(Tool):
@@ -71,27 +80,65 @@ class RunCommandTool(Tool):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                bufsize=1,
             )
+            stdout_parts: list[str] = []
+            stderr_parts: list[str] = []
+
+            def _read_stream(stream: Any, parts: list[str], *, stderr: bool = False) -> None:
+                try:
+                    while True:
+                        chunk = stream.readline()
+                        if chunk == "":
+                            break
+                        parts.append(chunk)
+                        if stderr:
+                            _emit_output(memory, f"[stderr] {chunk}")
+                        else:
+                            _emit_output(memory, chunk)
+                except Exception:
+                    pass
+
+            out_thread = threading.Thread(
+                target=_read_stream, args=(proc.stdout, stdout_parts), daemon=True
+            )
+            err_thread = threading.Thread(
+                target=_read_stream,
+                args=(proc.stderr, stderr_parts),
+                kwargs={"stderr": True},
+                daemon=True,
+            )
+            out_thread.start()
+            err_thread.start()
+
             deadline = time.monotonic() + effective_timeout
             while proc.poll() is None:
                 if is_cancelled(memory):
                     proc.kill()
                     proc.wait(timeout=5)
+                    out_thread.join(timeout=1)
+                    err_thread.join(timeout=1)
                     return ToolResult(success=False, output="Cancelled")
                 if time.monotonic() >= deadline:
                     proc.kill()
                     proc.wait(timeout=5)
+                    out_thread.join(timeout=1)
+                    err_thread.join(timeout=1)
                     return ToolResult(
                         success=False,
                         output=f"Command timed out after {effective_timeout}s",
                     )
-                time.sleep(0.1)
-            stdout, stderr = proc.communicate(timeout=1)
+                time.sleep(0.05)
+
+            out_thread.join(timeout=2)
+            err_thread.join(timeout=2)
+            stdout = "".join(stdout_parts).rstrip()
+            stderr = "".join(stderr_parts).rstrip()
             output_parts: list[str] = []
             if stdout:
-                output_parts.append(stdout.rstrip())
+                output_parts.append(stdout)
             if stderr:
-                output_parts.append(f"[stderr]\n{stderr.rstrip()}")
+                output_parts.append(f"[stderr]\n{stderr}")
             output_parts.append(f"[exit_code] {proc.returncode}")
             success = proc.returncode == 0
             return ToolResult(success=success, output="\n".join(output_parts))

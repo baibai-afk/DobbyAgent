@@ -125,6 +125,8 @@ export async function getSessionDetail(sessionId: string) {
       events?: AgentEvent[];
     }>;
     events: AgentEvent[];
+    pending?: PausedPayload | null;
+    running?: boolean;
   }>(`/api/sessions/${sessionId}`);
 }
 

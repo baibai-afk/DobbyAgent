@@ -155,6 +155,67 @@ class TestCommandWhitelist(unittest.TestCase):
         result = _validate_command("git status")
         self.assertIsNone(result)
 
+    @patch("agent.config.get_settings")
+    def test_file_edits_auto_allowed_when_approval_on(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.approval_auto_allow_file_edits = True
+        settings.http_require_approval = False
+        mock_settings.return_value = settings
+
+        self.assertFalse(
+            requires_approval("write_file", require_approval=True, arguments={"path": "a.txt"})
+        )
+        self.assertFalse(
+            requires_approval("edit_file", require_approval=True, arguments={"path": "a.txt"})
+        )
+        self.assertTrue(requires_approval("run_python", require_approval=True))
+
+    @patch("agent.config.get_settings")
+    def test_session_trust_skips_repeat_approval(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.approval_auto_allow_file_edits = True
+        settings.http_require_approval = False
+        settings.get_command_whitelist.return_value = ["echo", "git"]
+        mock_settings.return_value = settings
+
+        trusted = {"run_python"}
+        self.assertFalse(
+            requires_approval(
+                "run_python",
+                require_approval=True,
+                trusted_tools=trusted,
+            )
+        )
+
+    @patch("agent.config.get_settings")
+    def test_trusted_run_command_still_blocks_non_whitelist(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.approval_auto_allow_file_edits = True
+        settings.http_require_approval = False
+        settings.get_command_whitelist.return_value = ["echo"]
+        mock_settings.return_value = settings
+
+        trusted = {"run_command"}
+        self.assertTrue(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "curl http://example.com"},
+                trusted_tools=trusted,
+            )
+        )
+        self.assertFalse(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "echo hi"},
+                trusted_tools=trusted,
+            )
+        )
+
 
 class TestApprovalFlow(unittest.TestCase):
     def test_apply_approval_sets_flag(self):

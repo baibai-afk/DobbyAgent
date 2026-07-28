@@ -81,4 +81,36 @@ describe("mergeAgentEventIntoMessages", () => {
       expect(second[0].event.content).toBe("Hello world");
     }
   });
+
+  it("merges consecutive tool_output events", () => {
+    const first = mergeAgentEventIntoMessages([], {
+      type: "tool_output",
+      content: "line1\n",
+    });
+    const second = mergeAgentEventIntoMessages(first, {
+      type: "tool_output",
+      content: "line2\n",
+    });
+    expect(second).toHaveLength(1);
+    if (second[0].kind === "agent") {
+      expect(second[0].event.content).toBe("line1\nline2\n");
+    }
+  });
+
+  it("replaces tool_output preview with tool_result", () => {
+    const withPreview = mergeAgentEventIntoMessages([], {
+      type: "tool_output",
+      content: "partial",
+    });
+    const withResult = mergeAgentEventIntoMessages(withPreview, {
+      type: "tool_result",
+      content: "full output",
+      metadata: { tool: "run_command", success: true },
+    });
+    expect(withResult).toHaveLength(1);
+    if (withResult[0].kind === "agent") {
+      expect(withResult[0].event.type).toBe("tool_result");
+      expect(withResult[0].event.content).toBe("full output");
+    }
+  });
 });

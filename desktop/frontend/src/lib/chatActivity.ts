@@ -146,6 +146,53 @@ export function mergeAgentEventIntoMessages(prev: ChatItem[], ev: AgentEvent): C
       },
     ];
   }
+  if (ev.type === "tool_output") {
+    const last = prev[prev.length - 1];
+    if (last?.kind === "agent" && last.event.type === "tool_output") {
+      return [
+        ...prev.slice(0, -1),
+        {
+          ...last,
+          event: {
+            ...last.event,
+            content: String(last.event.content || "") + String(ev.content || ""),
+            metadata: ev.metadata ?? last.event.metadata,
+          },
+          at: Date.now(),
+        },
+      ];
+    }
+    return [
+      ...prev,
+      {
+        kind: "agent",
+        id: nextStreamItemId("stream"),
+        event: {
+          type: "tool_output",
+          content: String(ev.content || ""),
+          metadata: ev.metadata || {},
+        },
+        at: Date.now(),
+      },
+    ];
+  }
+  if (ev.type === "tool_result") {
+    // Drop live stdout preview once the final tool_result arrives.
+    let end = prev.length;
+    while (end > 0) {
+      const item = prev[end - 1];
+      if (item.kind === "agent" && item.event.type === "tool_output") {
+        end -= 1;
+        continue;
+      }
+      break;
+    }
+    const base = end < prev.length ? prev.slice(0, end) : prev;
+    return [
+      ...base,
+      { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },
+    ];
+  }
   if (ev.type === "thought") {
     const last = prev[prev.length - 1];
     if (last?.kind === "agent" && last.event.type === "thought_delta") {

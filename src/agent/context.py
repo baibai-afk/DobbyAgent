@@ -32,7 +32,8 @@ def compress_messages(
             return list(cache.view)
 
         if len(messages) > cache.source_len and cache.step == step:
-            result = copy.deepcopy(cache.view)
+            # Shallow-copy cached view; only deepcopy newly appended messages.
+            result = _shallow_copy_messages(cache.view)
             result.extend(copy.deepcopy(messages[cache.source_len:]))
             _truncate_old_tool_results(
                 result, settings.memory_keep_turns, settings.tool_result_max_chars
@@ -46,6 +47,11 @@ def compress_messages(
     if cache is not None:
         _store_cache(cache, messages, step, result)
     return result
+
+
+def _shallow_copy_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy message dicts without deep-copying nested structures until mutation."""
+    return [dict(msg) for msg in messages]
 
 
 def compress_messages_for_memory(

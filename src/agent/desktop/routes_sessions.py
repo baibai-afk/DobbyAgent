@@ -56,6 +56,8 @@ def api_session_detail(session_id: str) -> dict[str, Any]:
         from agent.session_store import get_session_detail_from_memory
 
         detail = get_session_detail_from_memory(runtime.memory)
+    runtime = get_runtime(session_id)
+    detail["running"] = bool(runtime is not None and runtime.running)
     return detail
 
 

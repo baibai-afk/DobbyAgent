@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -719,6 +720,7 @@ class AgentLoop:
                 call["name"],
                 require_approval=get_settings().require_tool_approval,
                 arguments=call["arguments"],
+                trusted_tools=mem.trusted_tools,
             ):
                 if self.approval_callback is not None:
                     decision = self.approval_callback(call["name"], call["arguments"])
@@ -738,6 +740,7 @@ class AgentLoop:
                             result=ToolResult(success=False, output="User denied the operation."),
                         )
                     else:
+                        mem.trust_tool(call["name"])
                         yield from self._emit_tool_running_status(mem, step, call["name"])
                         executed = execute_tool_calls(
                             [call], self.registry, mem, approval_callback=lambda *_: True
@@ -753,7 +756,9 @@ class AgentLoop:
                     yield from self._emit_approval_required(mem, step, call)
                     return True
             else:
-                batch, next_index = collect_parallel_batch(tool_calls, index)
+                batch, next_index = collect_parallel_batch(
+                    tool_calls, index, trusted_tools=mem.trusted_tools
+                )
                 remaining_after_batch = tool_calls[next_index:]
                 if len(batch) == 1:
                     tool_label = batch[0]["name"]
@@ -913,14 +918,29 @@ class AgentLoop:
         def worker() -> None:
             try:
                 if settings.llm_stream_enabled:
-                    for chunk in self.llm.stream_complete(messages, tools=tools, memory=mem):
+                    for chunk in self.llm.stream_complete(
+                        messages, tools=tools, memory=mem, prepared=True
+                    ):
+                        if _is_cancelled(mem):
+                            break
                         q.put(("chunk", chunk))
                     q.put(("done", None))
                 else:
-                    resp = self.llm.complete(messages=messages, tools=tools, memory=mem)
+                    if _is_cancelled(mem):
+                        q.put(("cancelled", None))
+                        return
+                    resp = self.llm.complete(
+                        messages=messages, tools=tools, memory=mem, prepared=True
+                    )
+                    if _is_cancelled(mem):
+                        q.put(("cancelled", None))
+                        return
                     q.put(("response", resp))
             except Exception as exc:  # noqa: BLE001 — forwarded to main thread
-                q.put(("error", exc))
+                if _is_cancelled(mem) and "cancel" in str(exc).lower():
+                    q.put(("cancelled", None))
+                else:
+                    q.put(("error", exc))
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
@@ -931,7 +951,7 @@ class AgentLoop:
 
         while True:
             if _is_cancelled(mem):
-                # Drain worker so it cannot mutate memory after we return.
+                # Drain worker so late results never reach out["response"].
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline:
                     try:
@@ -939,7 +959,13 @@ class AgentLoop:
                     except queue.Empty:
                         break
                 thread.join(timeout=max(0.1, deadline - time.monotonic()))
+                while True:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
                 yield from self._emit_interrupted(mem, step)
+                out.clear()
                 out["cancelled"] = True
                 return
             try:
@@ -956,7 +982,15 @@ class AgentLoop:
                 continue
 
             last_progress = time.monotonic()
+            if kind == "cancelled":
+                yield from self._emit_interrupted(mem, step)
+                out.clear()
+                out["cancelled"] = True
+                thread.join(timeout=2.0)
+                return
             if kind == "chunk":
+                if _is_cancelled(mem):
+                    continue
                 chunk = payload
                 if getattr(chunk, "text", None):
                     yield AgentEvent(
@@ -967,6 +1001,12 @@ class AgentLoop:
                 if getattr(chunk, "done", False) and getattr(chunk, "final", None) is not None:
                     response = chunk.final
             elif kind == "response":
+                if _is_cancelled(mem):
+                    yield from self._emit_interrupted(mem, step)
+                    out.clear()
+                    out["cancelled"] = True
+                    thread.join(timeout=2.0)
+                    return
                 response = payload
                 break
             elif kind == "done":
@@ -978,9 +1018,15 @@ class AgentLoop:
                 raise RuntimeError(str(exc)) from exc
 
         thread.join(timeout=2.0)
+        if _is_cancelled(mem):
+            yield from self._emit_interrupted(mem, step)
+            out.clear()
+            out["cancelled"] = True
+            return
         if response is None:
             if _is_cancelled(mem):
                 yield from self._emit_interrupted(mem, step)
+                out.clear()
                 out["cancelled"] = True
                 return
             raise RuntimeError("Model stream ended without a final response.")
@@ -1013,6 +1059,7 @@ class AgentLoop:
                     result=ToolResult(success=False, output="User denied the operation."),
                 )
             else:
+                mem.trust_tool(call["name"])
                 executed = execute_tool_calls(
                     [call], self.registry, mem, approval_callback=lambda *_: True
                 )[0]
@@ -1335,8 +1382,17 @@ def _tool_schemas_for_step(
     step: int,
     registry: ToolRegistry,
     subagent_mode: bool,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     settings = get_settings()
+    if (
+        not subagent_mode
+        and step == 1
+        and not mem.subtasks
+        and not mem.plan_nodes
+        and mem.session_goal is None
+        and _looks_like_simple_qa(goal)
+    ):
+        return None
     if subagent_mode or not settings.schema_trim_enabled:
         return registry.openai_schemas()
     names = select_tool_names(
@@ -1350,6 +1406,27 @@ def _tool_schemas_for_step(
         has_active_plan=bool(mem.subtasks or mem.plan_nodes),
     )
     return registry.openai_schemas(names)
+
+
+_SIMPLE_QA_HINTS = re.compile(
+    r"(?:"
+    r"\b(what|why|how|who|when|where|explain|meaning|difference|define)\b"
+    r"|[？?]"
+    r"|什么是|为什么|怎么|如何|谁是|何时|哪里|解释一下|是什么意思|有什么区别"
+    r")",
+    re.I,
+)
+
+
+def _looks_like_simple_qa(goal: str) -> bool:
+    text = (goal or "").strip()
+    if not text or len(text) > 240:
+        return False
+    from agent.tools.schema_selector import CODE_EDIT_VERBS, CODE_KEYWORDS, CODE_PATH_HINTS
+
+    if CODE_KEYWORDS.search(text) or CODE_PATH_HINTS.search(text) or CODE_EDIT_VERBS.search(text):
+        return False
+    return bool(_SIMPLE_QA_HINTS.search(text))
 
 
 def _is_cancelled(mem: TaskMemory) -> bool:

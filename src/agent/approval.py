@@ -86,6 +86,12 @@ DANGEROUS_TOOLS = frozenset({
     "write_spreadsheet",
 })
 
+# File edits are still "dangerous" for audit, but can be auto-allowed via settings.
+FILE_EDIT_TOOLS = frozenset({
+    "write_file",
+    "edit_file",
+})
+
 ASK_USER_TOOL = "ask_user"
 
 GIT_READONLY_SUBCOMMANDS = frozenset({
@@ -177,7 +183,23 @@ def requires_approval(
     *,
     require_approval: bool,
     arguments: dict[str, Any] | None = None,
+    trusted_tools: set[str] | frozenset[str] | None = None,
 ) -> bool:
+    from agent.config import get_settings
+
+    settings = get_settings()
+
+    if (
+        settings.session_trust_approvals
+        and trusted_tools is not None
+        and tool_name in trusted_tools
+    ):
+        if tool_name == "run_command" and arguments is not None:
+            command = arguments.get("command", "")
+            if isinstance(command, str) and command.strip() and not is_command_whitelisted(command):
+                return True
+        return False
+
     if tool_name == "run_command" and arguments is not None:
         command = arguments.get("command", "")
         if isinstance(command, str) and command.strip() and not is_command_whitelisted(command):
@@ -185,9 +207,13 @@ def requires_approval(
 
     if not require_approval:
         return False
-    from agent.config import get_settings
 
-    settings = get_settings()
+    if (
+        settings.approval_auto_allow_file_edits
+        and tool_name in FILE_EDIT_TOOLS
+    ):
+        return False
+
     if tool_name == "http_request" and settings.http_require_approval:
         return True
     if tool_name in DANGEROUS_TOOLS:

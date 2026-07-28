@@ -20,6 +20,7 @@ AgentEventType = Literal[
     "thought_delta",
     "tool_call",
     "tool_result",
+    "tool_output",
     "final",
     "error",
     "step_limit",
@@ -41,6 +42,14 @@ AgentEventType = Literal[
     "replan",
     "plan_progress",
 ]
+
+EPHEMERAL_EVENT_TYPES = frozenset({
+    "status",
+    "thought_delta",
+    "usage",
+    "checkpoint",
+    "tool_output",
+})
 
 PLACEHOLDER_TITLES = frozenset({
     "",
@@ -122,6 +131,8 @@ class TaskMemory:
     approval_callback: Any = None
     ask_user_callback: Any = None
     subagent_event_sink: Any = None
+    tool_output_sink: Any = None
+    trusted_tools: set[str] = field(default_factory=set)
     browser_session_id: str | None = None
     cancel_event: Any = None
     trace_run_id: str | None = None
@@ -142,12 +153,48 @@ class TaskMemory:
     def record_event(self, event: AgentEvent) -> None:
         with self._lock:
             self.events.append(event)
+            self._compact_events_locked()
 
     def record_events(self, events: list[AgentEvent]) -> None:
         if not events:
             return
         with self._lock:
             self.events.extend(events)
+            self._compact_events_locked()
+
+    def trust_tool(self, tool_name: str) -> None:
+        if not tool_name:
+            return
+        self.trusted_tools.add(tool_name)
+
+    def emit_tool_output(self, content: str, *, tool: str = "run_command", step: int | None = None) -> None:
+        if not content:
+            return
+        metadata: dict[str, Any] = {"tool": tool, "phase": "tool_stdout"}
+        if step is not None:
+            metadata["step"] = step
+        event = AgentEvent(type="tool_output", content=content, metadata=metadata)
+        sink = self.tool_output_sink
+        if callable(sink):
+            sink(event)
+        else:
+            self.record_event(event)
+
+    def _compact_events_locked(self) -> None:
+        from agent.config import get_settings
+
+        limit = int(get_settings().session_events_soft_limit or 0)
+        if limit <= 0 or len(self.events) <= limit:
+            return
+        overflow = len(self.events) - limit
+        dropped = 0
+        rebuilt: list[AgentEvent] = []
+        for event in self.events:
+            if event.type in EPHEMERAL_EVENT_TYPES and dropped < overflow:
+                dropped += 1
+                continue
+            rebuilt.append(event)
+        self.events = rebuilt
 
     def invalidate_llm_view(self) -> None:
         self.llm_view = None

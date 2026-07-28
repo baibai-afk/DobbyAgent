@@ -156,6 +156,9 @@ async def stream_agent_events(
                 runtime.memory.subagent_event_sink = lambda ev: asyncio.run_coroutine_threadsafe(
                     queue.put(ev), loop
                 ).result()
+                runtime.memory.tool_output_sink = lambda ev: asyncio.run_coroutine_threadsafe(
+                    queue.put(ev), loop
+                ).result()
             for event in runtime.agent.run_stream(
                 goal,
                 memory=runtime.memory,
@@ -189,6 +192,7 @@ async def stream_agent_events(
             asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
         finally:
             runtime.memory.subagent_event_sink = None
+            runtime.memory.tool_output_sink = None
             with runtime.lock:
                 runtime.running = False
                 runtime.memory.cancel_event = None

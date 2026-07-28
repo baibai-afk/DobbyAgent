@@ -45,9 +45,10 @@ class Settings(BaseSettings):
     planning_require_keyword: bool = True
     enable_planning: bool = True
     planning_min_chars: int = 80
-    memory_keep_turns: int = 4
+    memory_keep_turns: int = 8
     memory_compress_after_steps: int = 10
-    tool_result_max_chars: int = 400
+    tool_result_max_chars: int = 2000
+    session_events_soft_limit: int = 400
     shell_timeout: int = 30
     http_enabled: bool = True
     http_max_response_bytes: int = 50_000
@@ -56,6 +57,8 @@ class Settings(BaseSettings):
     http_require_approval: bool = False
 
     require_tool_approval: bool = True
+    approval_auto_allow_file_edits: bool = True
+    session_trust_approvals: bool = True
     command_whitelist: str = (
         "python,py,pip,node,npm,dir,ls,type,cat,echo,findstr,where,wc,grep,rg,git"
     )

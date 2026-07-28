@@ -117,6 +117,7 @@ def _execute_one(
         name,
         require_approval=settings.require_tool_approval,
         arguments=arguments,
+        trusted_tools=memory.trusted_tools,
     ):
         if approval_callback is not None:
             decision = approval_callback(name, arguments)
@@ -138,6 +139,7 @@ def _execute_one(
                     call=call,
                     result=ToolResult(success=False, output="User denied the operation."),
                 )
+            memory.trust_tool(name)
 
     result = redact_tool_result(registry.execute(name, arguments, memory=memory))
     log_tool_result(
@@ -171,6 +173,7 @@ def execute_tool_calls(
             call["name"],
             require_approval=settings.require_tool_approval,
             arguments=call["arguments"],
+            trusted_tools=memory.trusted_tools,
         )
         for call in calls
     )

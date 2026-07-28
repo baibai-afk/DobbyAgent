@@ -12,6 +12,7 @@ const TYPE_LABEL: Record<string, string> = {
   thought_delta: "思考中",
   tool_call: "工具",
   tool_result: "结果",
+  tool_output: "输出",
   final: "完成",
   error: "错误",
   status: "状态",
@@ -86,6 +87,7 @@ const COLLAPSIBLE_EVENT_TYPES = new Set([
   "thought_delta",
   "tool_call",
   "tool_result",
+  "tool_output",
   "status",
 ]);
 
@@ -276,6 +278,9 @@ function applySubagentEvent(
       runId: runId || existing?.runId,
       steps: existing?.steps || [],
     });
+    if (!inserted.has(key)) {
+      insertCard(key);
+    }
     return;
   }
 
@@ -438,6 +443,8 @@ function AgentEventBubble({
           )}
           {streaming && ev.type === "thought_delta"
             ? "回答中"
+            : streaming && ev.type === "tool_output"
+              ? "命令输出"
             : TYPE_LABEL[ev.type] || ev.type}
         </div>
         {COLLAPSIBLE_EVENT_TYPES.has(ev.type) && !streaming && (
