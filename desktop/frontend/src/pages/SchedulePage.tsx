@@ -112,7 +112,7 @@ export function SchedulePage() {
       <div className="card overflow-hidden">
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b border-border bg-gray-50 text-left">
+            <tr className="border-b border-border bg-card-elevated text-left">
               <th className="px-4 py-2 font-medium">任务</th>
               <th className="px-4 py-2 font-medium">时间</th>
               <th className="px-4 py-2 font-medium">名称</th>
@@ -128,7 +128,7 @@ export function SchedulePage() {
               </tr>
             )}
             {jobs.map((j) => (
-              <tr key={String(j.id)} className="border-b border-border last:border-0 hover:bg-gray-50">
+              <tr key={String(j.id)} className="border-b border-border last:border-0 hover:bg-border/20">
                 <td className="px-4 py-3 max-w-md" title={String(j.prompt || "")}>
                   {taskLabel(j)}
                 </td>

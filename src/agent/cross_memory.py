@@ -20,6 +20,14 @@ def memory_path() -> Path:
     return path
 
 
+def ensure_memory_file() -> Path:
+    """Create .agent/MEMORY.md with default sections when missing."""
+    path = memory_path()
+    if not path.is_file():
+        path.write_text(DEFAULT_MEMORY, encoding="utf-8")
+    return path
+
+
 def read_memory(*, section: str | None = None) -> str:
     path = memory_path()
     if not path.is_file():
@@ -55,9 +63,9 @@ def update_memory(content: str, *, section: str | None = None, append: bool = Tr
         path.write_text(DEFAULT_MEMORY, encoding="utf-8")
 
     if section is None:
-        if append and path.read_text(encoding="utf-8").strip():
-            existing = path.read_text(encoding="utf-8").rstrip()
-            path.write_text(existing + "\n\n" + content.strip() + "\n", encoding="utf-8")
+        existing = path.read_text(encoding="utf-8")
+        if append and existing.strip():
+            path.write_text(existing.rstrip() + "\n\n" + content.strip() + "\n", encoding="utf-8")
         else:
             path.write_text(content.strip() + "\n", encoding="utf-8")
         return
@@ -116,7 +124,8 @@ def recall_cross_memory(goal: str, *, max_fallback_chars: int = 400) -> str:
                 hits.append(f"## {section}\n{body}")
     if hits:
         return "\n\n".join(hits)
-    return ""
+    summary = memory_summary(max_chars=max_fallback_chars)
+    return summary if summary else ""
 
 
 def _section_relevant_for_goal(section: str, goal_lower: str) -> bool:

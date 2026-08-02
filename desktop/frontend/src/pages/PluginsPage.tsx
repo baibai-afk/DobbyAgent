@@ -89,7 +89,7 @@ export function PluginsPage() {
           </h3>
           <p className="text-sm text-gray-700 leading-relaxed">
             插件是<strong>可安装的功能扩展包</strong>，安装后存放在{" "}
-            <code className="text-xs bg-white px-1 py-0.5 rounded border">{pluginsDir || ".agent/plugins"}</code>
+            <code className="text-xs bg-card-elevated px-1 py-0.5 rounded border border-border">{pluginsDir || ".agent/plugins"}</code>
             。启用后 Agent 会自动加载其中的技能、提示词配置、任务模板或 MCP 工具。
           </p>
           <p className="text-xs text-muted mt-2 leading-relaxed">
@@ -159,11 +159,11 @@ export function PluginsPage() {
                     <div className="flex flex-wrap items-center gap-2 mb-1">
                       <span className="font-medium">{p.name}</span>
                       {p.version && (
-                        <span className="text-xs text-muted bg-gray-100 px-1.5 py-0.5 rounded">v{p.version}</span>
+                        <span className="text-xs text-muted bg-card-elevated px-1.5 py-0.5 rounded">v{p.version}</span>
                       )}
                       <span
                         className={`text-xs px-1.5 py-0.5 rounded ${
-                          p.enabled ? "bg-emerald-100 text-emerald-800" : "bg-gray-100 text-gray-600"
+                          p.enabled ? "bg-emerald-500/20 text-emerald-300" : "bg-card-elevated text-foreground-muted"
                         }`}
                       >
                         {p.enabled ? "已启用" : "未启用"}

@@ -24,5 +24,11 @@ def apply_answer(memory: TaskMemory, answer: str) -> None:
     memory.pending.answer = answer.strip()
 
 
+def apply_skill_proposal(memory: TaskMemory, approved: bool) -> None:
+    if memory.pending is None or memory.pending.kind != "skill_proposal":
+        raise ValueError("No pending skill proposal on this session.")
+    memory.pending.approved = approved
+
+
 def clear_pending(memory: TaskMemory) -> None:
     memory.pending = None

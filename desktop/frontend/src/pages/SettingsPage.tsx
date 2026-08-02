@@ -262,7 +262,7 @@ export function SettingsPage() {
               <button
                 key={preset.title}
                 type="button"
-                className="text-xs px-2.5 py-1 rounded-full border border-border hover:bg-gray-50"
+                className="text-xs px-2.5 py-1 rounded-full border border-border hover:bg-border/30"
                 onClick={() => applyPreset(preset)}
               >
                 {preset.title}
@@ -270,7 +270,7 @@ export function SettingsPage() {
             ))}
           </div>
 
-          <div className="space-y-2 border border-border rounded-lg p-3 bg-gray-50/50">
+          <div className="space-y-2 border border-border rounded-lg p-3 bg-card-elevated">
             <input
               className="input"
               placeholder="显示名称（可选）"

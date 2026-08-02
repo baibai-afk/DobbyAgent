@@ -26,7 +26,7 @@ export function PreviewPanel() {
   };
 
   return (
-    <aside className="w-[min(42%,380px)] min-w-[300px] shrink-0 flex flex-col border-l border-border bg-white h-full min-h-0 self-stretch">
+    <aside className="w-[min(42%,380px)] min-w-[300px] shrink-0 flex flex-col border-l border-border bg-card h-full min-h-0 self-stretch">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border shrink-0">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium truncate" title={title}>

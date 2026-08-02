@@ -58,6 +58,43 @@ class TestDesktopApi(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("detail", res.json())
 
+    def test_skill_get_update_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            from agent.config import Settings
+
+            settings = Settings(workspace_root=workspace)
+            skill_name = "crud-test-skill"
+            with patch("agent.config.get_settings", return_value=settings):
+                init_res = self.client.post(
+                    "/api/skills/init",
+                    json={"name": skill_name, "description": "Do things"},
+                )
+                self.assertEqual(init_res.status_code, 200)
+
+                get_res = self.client.get(f"/api/skills/{skill_name}")
+                self.assertEqual(get_res.status_code, 200)
+                data = get_res.json()
+                self.assertEqual(data["name"], skill_name)
+                self.assertIn("body", data)
+
+                put_res = self.client.put(
+                    f"/api/skills/{skill_name}",
+                    json={
+                        "description": "Updated desc",
+                        "body": "# Updated\n\n1. step",
+                        "keywords": "test",
+                    },
+                )
+                self.assertEqual(put_res.status_code, 200)
+
+                del_res = self.client.delete(f"/api/skills/{skill_name}")
+                self.assertEqual(del_res.status_code, 200)
+                self.assertEqual(del_res.json()["status"], "deleted")
+
+                missing = self.client.get(f"/api/skills/{skill_name}")
+                self.assertEqual(missing.status_code, 404)
+
     def test_list_sessions(self) -> None:
         with patch("agent.desktop.routes_sessions.list_sessions", return_value=[]):
             res = self.client.get("/api/sessions")

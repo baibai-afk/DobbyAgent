@@ -137,6 +137,42 @@ class TestSchemaSelector(unittest.TestCase):
         names = {item["function"]["name"] for item in schemas}
         self.assertEqual(names, {"read_file", "finish_task"})
 
+    def test_prefers_subagent_delegation(self) -> None:
+        from agent.tools.schema_selector import prefers_subagent_delegation
+
+        self.assertTrue(prefers_subagent_delegation("并行调研代码结构并实现修复"))
+        self.assertTrue(prefers_subagent_delegation("fix bug", has_active_plan=True))
+        self.assertFalse(prefers_subagent_delegation("hi"))
+
+    def test_needs_factual_lookup(self) -> None:
+        from agent.tools.schema_selector import needs_factual_lookup
+
+        self.assertTrue(needs_factual_lookup("三角洲行动是什么"))
+        self.assertTrue(needs_factual_lookup("What is quantum computing?"))
+        self.assertFalse(needs_factual_lookup("fix the bug in loop.py"))
+
+    def test_web_tools_sticky_after_web_search(self) -> None:
+        registry = self._registry(
+            ["read_file", "finish_task", "web_search", "browser_navigate", "extract_page"]
+        )
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
+            settings = mock_settings.return_value
+            settings.web_search_enabled = True
+            settings.browser_enabled = True
+            names = select_tool_names(
+                registry=registry,
+                step=2,
+                goal="hello",
+                loaded_skills=[],
+                recent_tool_names=["web_search"],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("web_search", names)
+            self.assertIn("browser_navigate", names)
+            self.assertIn("extract_page", names)
+
 
 if __name__ == "__main__":
     unittest.main()

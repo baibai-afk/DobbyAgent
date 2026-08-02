@@ -47,24 +47,37 @@ class BrowserNavigateTool(Tool):
 
 class BrowserScreenshotTool(Tool):
     name = "browser_screenshot"
-    description = "Capture a full-page screenshot of the current browser session."
+    description = (
+        "Capture a screenshot of the current browser session "
+        "(viewport by default; set full_page=true for the entire page)."
+    )
 
     def parameters_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Optional save path"},
+                "full_page": {
+                    "type": "boolean",
+                    "description": "Capture the full scrollable page (default false = viewport only)",
+                },
             },
         }
 
-    def run(self, path: str | None = None, memory: TaskMemory | None = None, **_: Any) -> ToolResult:
+    def run(
+        self,
+        path: str | None = None,
+        full_page: bool = False,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
         settings = get_settings()
         if not settings.browser_enabled:
             return ToolResult(success=False, output="Browser tools are disabled.")
         try:
             session, session_id = resolve_session(memory)
             target = Path(path) if path else None
-            saved = actions.screenshot(session, target)
+            saved = actions.screenshot(session, target, full_page=full_page)
             return ToolResult(
                 success=True,
                 output=f"Screenshot saved: {saved}\nSession: {session_id}",

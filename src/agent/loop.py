@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import queue
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -30,7 +31,7 @@ from agent.tool_batch import collect_parallel_batch
 from agent.tool_runner import ApprovalCallback, ExecutedToolCall, execute_tool_calls
 from agent.registry_factory import build_agent_registry
 from agent.routing.model_router import pick_model
-from agent.skills.creator import maybe_auto_create_skill
+from agent.skills.creator import draft_auto_skill, maybe_auto_create_skill, persist_skill_draft
 from agent.tools.base import ToolRegistry, ToolResult
 from agent.tools.schema_selector import select_tool_names
 from agent.tools.skills import maybe_auto_load_skill
@@ -123,6 +124,11 @@ class AgentLoop:
             )
         finally:
             self._end_trace(run_id, mem)
+            if not self.subagent_mode and mem.browser_session_id:
+                from agent.browser.session import close_browser_session
+
+                close_browser_session(mem.browser_session_id)
+                mem.browser_session_id = None
             if not self.subagent_mode:
                 maybe_run_idle_inference()
 
@@ -183,6 +189,34 @@ class AgentLoop:
             return
         if mem.events and mem.events[-1].type == "interrupted":
             return
+        settings = get_settings()
+        if settings.skills_auto_create_confirm:
+            draft = draft_auto_skill(mem, self.llm)
+            if draft is None:
+                return
+            mem.pending = PendingInteraction(
+                kind="skill_proposal",
+                tool_call={
+                    "name": draft.name,
+                    "description": draft.description,
+                    "body": draft.body,
+                    "keywords": draft.keywords or "",
+                },
+                step=mem.resume_step or 1,
+            )
+            event = AgentEvent(
+                type="skill_proposed",
+                content=f"Proposed skill '{draft.name}'",
+                metadata={
+                    "name": draft.name,
+                    "description": draft.description,
+                    "body": draft.body,
+                    "keywords": draft.keywords or "",
+                },
+            )
+            mem.record_event(event)
+            yield event
+            return
         event = maybe_auto_create_skill(mem, self.llm)
         if event is None:
             return
@@ -206,7 +240,7 @@ class AgentLoop:
         *,
         plan_mode: bool = False,
     ) -> Iterator[AgentEvent]:
-        plan_status = AgentEvent(type="status", content="Planning subtasks...", metadata={"phase": "planning"})
+        plan_status = AgentEvent(type="status", content="正在规划子任务…", metadata={"phase": "planning"})
         mem.record_event(plan_status)
         yield plan_status
         settings = get_settings()
@@ -374,6 +408,22 @@ class AgentLoop:
         if (mem.subtasks or mem.plan_nodes) and not mem.plan_total_steps:
             mem.plan_total_steps = len(mem.subtasks) or len(mem.plan_nodes)
         effective_max = self._effective_max_steps(mem)
+        if (
+            not self.subagent_mode
+            and not _delegation_hint_already_sent(mem)
+            and _should_nudge_subagent_delegation(mem, goal)
+        ):
+            hint = AgentEvent(
+                type="status",
+                content=(
+                    "建议用子 Agent 分工：探索/读代码 → spawn_subagent(role=explorer)；"
+                    "实现/改代码 → spawn_subagent(role=coder)；"
+                    "互不依赖的多件事 → spawn_subagents 并行。"
+                ),
+                metadata={"phase": "delegate_hint", "step": start_step},
+            )
+            mem.record_event(hint)
+            yield hint
         while True:
             last_step_error = False
             for step in _iter_steps(start_step, effective_max):
@@ -742,9 +792,16 @@ class AgentLoop:
                     else:
                         mem.trust_tool(call["name"])
                         yield from self._emit_tool_running_status(mem, step, call["name"])
-                        executed = execute_tool_calls(
-                            [call], self.registry, mem, approval_callback=lambda *_: True
-                        )[0]
+                        executed = None
+                        for item in self._execute_tools_with_progress(
+                            mem, step, call["name"], [call]
+                        ):
+                            if isinstance(item, list):
+                                executed = item[0]
+                            else:
+                                yield item
+                        if executed is None:
+                            return False
                 else:
                     mem.pending = PendingInteraction(
                         kind="approval",
@@ -765,12 +822,14 @@ class AgentLoop:
                 else:
                     tool_label = f"{len(batch)} tools"
                 yield from self._emit_tool_running_status(mem, step, tool_label)
-                executed_list = execute_tool_calls(
-                    batch,
-                    self.registry,
-                    mem,
-                    approval_callback=self.approval_callback,
-                )
+                executed_list = None
+                for item in self._execute_tools_with_progress(mem, step, tool_label, batch):
+                    if isinstance(item, list):
+                        executed_list = item
+                    else:
+                        yield item
+                if executed_list is None:
+                    return False
                 for executed in executed_list:
                     if executed.deferred:
                         call = executed.call
@@ -909,7 +968,7 @@ class AgentLoop:
         # Do not record wait heartbeats into session history — UI-only.
         yield AgentEvent(
             type="status",
-            content="Waiting for model response...",
+            content="正在等待模型响应…",
             metadata={"phase": "llm", "step": step},
         )
 
@@ -947,7 +1006,7 @@ class AgentLoop:
 
         response: dict[str, Any] | None = None
         last_progress = time.monotonic()
-        progress_interval = 3.0
+        progress_interval = 2.0
 
         while True:
             if _is_cancelled(mem):
@@ -975,7 +1034,7 @@ class AgentLoop:
                 if now - last_progress >= progress_interval:
                     yield AgentEvent(
                         type="status",
-                        content="Still waiting for model response...",
+                        content="仍在等待模型响应…",
                         metadata={"phase": "llm_wait", "step": step},
                     )
                     last_progress = now
@@ -1117,6 +1176,27 @@ class AgentLoop:
             clear_pending(mem)
             yield from self._emit_tool_events(mem, step, executed)
             yield from self._continue_remaining(mem, step, remaining)
+            return
+
+        if pending.kind == "skill_proposal":
+            if pending.approved is None:
+                return
+            draft_data = call if isinstance(call, dict) else {}
+            clear_pending(mem)
+            if pending.approved:
+                from agent.skills.creator import SkillDraft, persist_skill_draft
+
+                draft = SkillDraft(
+                    name=str(draft_data.get("name", "")).strip(),
+                    description=str(draft_data.get("description", "")).strip(),
+                    body=str(draft_data.get("body", "")).strip(),
+                    keywords=str(draft_data.get("keywords", "")).strip() or None,
+                )
+                event = persist_skill_draft(draft, mem)
+                if event is not None:
+                    mem.record_event(event)
+                    yield event
+            return
 
     def _continue_remaining(
         self,
@@ -1138,6 +1218,67 @@ class AgentLoop:
             return
         if not paused:
             mem.resume_step = step + 1
+
+    def _execute_tools_with_progress(
+        self,
+        mem: TaskMemory,
+        step: int,
+        tool_label: str,
+        calls: list[dict[str, Any]],
+    ) -> Iterator[AgentEvent | list[ExecutedToolCall]]:
+        """Run tools in a worker thread while emitting heartbeat status to the UI."""
+        result_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        started = time.monotonic()
+
+        def worker() -> None:
+            try:
+                executed = execute_tool_calls(
+                    calls,
+                    self.registry,
+                    mem,
+                    approval_callback=self.approval_callback,
+                )
+                result_q.put(("done", executed))
+            except Exception:  # noqa: BLE001 — forwarded to main thread
+                result_q.put(("error", sys.exc_info()))
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        last_progress = started
+        progress_interval = 2.0
+
+        while True:
+            if _is_cancelled(mem):
+                yield from self._emit_interrupted(mem, step)
+                thread.join(timeout=5.0)
+                return
+            try:
+                kind, payload = result_q.get(timeout=0.25)
+            except queue.Empty:
+                now = time.monotonic()
+                if now - last_progress >= progress_interval:
+                    elapsed = int(now - started)
+                    event = AgentEvent(
+                        type="status",
+                        content=_step_status_content(
+                            mem, step, self.max_steps, phase="tool", tool=tool_label
+                        )
+                        + (f" 已 {elapsed}s" if elapsed >= 2 else ""),
+                        metadata={
+                            **_step_status_metadata(mem, step, self.max_steps, tool=tool_label),
+                            "elapsed_s": elapsed,
+                        },
+                    )
+                    yield event
+                    last_progress = now
+                continue
+
+            if kind == "error":
+                exc_type, exc_value, exc_tb = payload
+                raise exc_value.with_traceback(exc_tb)
+            thread.join(timeout=5.0)
+            yield payload
+            return
 
     def _emit_tool_running_status(
         self,
@@ -1238,20 +1379,11 @@ class AgentLoop:
                         summary=f"Repeated tool failure: {call['name']}",
                         context=executed.result.output[:200],
                     )
-                settings = get_settings()
-                if settings.lessons_enabled:
-                    from agent.reasoning.lessons import record_lesson
-
-                    record_lesson(
-                        category="GoalBlocked",
-                        summary=f"Repeated tool failure: {call['name']}",
-                        context=executed.result.output[:200],
-                    )
 
     def _yield_pause(self, mem: TaskMemory) -> Iterator[AgentEvent]:
         pause_event = AgentEvent(
             type="status",
-            content="Waiting for user confirmation...",
+            content="等待用户确认…",
             metadata={"paused": True},
         )
         mem.record_event(pause_event)
@@ -1354,12 +1486,13 @@ def _step_status_content(
         prefix = f"Subtask {idx}/{total}: {task} — "
     label = _step_label(step, max_steps)
     if phase == "tool" and tool:
-        return f"{prefix}Running {tool} ({label})..."
-    if phase in {"observe", "reflect", "replan"}:
-        return f"{prefix}{phase.capitalize()} ({label})..."
+        return f"{prefix}正在执行 {tool}（{label}）…"
     if phase == "act":
-        return f"{prefix}Act — calling model ({label})..."
-    return f"{prefix}Calling model ({label})..."
+        return f"{prefix}正在调用模型（{label}）…"
+    if phase in {"observe", "reflect", "replan"}:
+        phase_labels = {"observe": "观察", "reflect": "反思", "replan": "重新规划"}
+        return f"{prefix}{phase_labels.get(phase, phase)}（{label}）…"
+    return f"{prefix}处理中（{label}）…"
 
 
 def _recent_tool_names(mem: TaskMemory, limit: int = 6) -> list[str]:
@@ -1373,6 +1506,26 @@ def _recent_tool_names(mem: TaskMemory, limit: int = 6) -> list[str]:
         if len(names) >= limit:
             break
     return names
+
+
+def _delegation_hint_already_sent(mem: TaskMemory) -> bool:
+    return any(
+        event.type == "status" and (event.metadata or {}).get("phase") == "delegate_hint"
+        for event in mem.events
+    )
+
+
+def _should_nudge_subagent_delegation(mem: TaskMemory, goal: str) -> bool:
+    settings = get_settings()
+    if not settings.multi_agent_enabled or mem.subagent_depth > 0:
+        return False
+    from agent.tools.schema_selector import prefers_subagent_delegation
+
+    return prefers_subagent_delegation(
+        goal,
+        has_active_plan=bool(mem.subtasks or mem.plan_nodes),
+        has_session_goal=mem.session_goal is not None,
+    )
 
 
 def _tool_schemas_for_step(
@@ -1392,6 +1545,12 @@ def _tool_schemas_for_step(
         and mem.session_goal is None
         and _looks_like_simple_qa(goal)
     ):
+        from agent.tools.schema_selector import needs_factual_lookup
+
+        if needs_factual_lookup(goal) and settings.web_search_enabled:
+            names = [n for n in ("finish_task", "ask_user", "web_search", "extract_page") if registry.get(n)]
+            if names:
+                return registry.openai_schemas(names)
         return None
     if subagent_mode or not settings.schema_trim_enabled:
         return registry.openai_schemas()

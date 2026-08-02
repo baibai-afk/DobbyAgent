@@ -9,7 +9,7 @@ export type { ChatItem } from "../lib/chatTypes";
 
 const TYPE_LABEL: Record<string, string> = {
   thought: "思考",
-  thought_delta: "思考中",
+  thought_delta: "思考",
   tool_call: "工具",
   tool_result: "结果",
   tool_output: "输出",
@@ -73,11 +73,11 @@ function PlanProgressBar({
 }) {
   const label = task.length > 40 ? `${task.slice(0, 37)}…` : task;
   return (
-    <div className="rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-900">
+    <div className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-3 py-2 text-xs text-violet-200">
       <span className="font-medium">
         Plan {current}/{total}
       </span>
-      {label ? <span className="text-violet-700"> · 当前：{label}</span> : null}
+      {label ? <span className="text-violet-300/80"> · 当前：{label}</span> : null}
     </div>
   );
 }
@@ -389,7 +389,7 @@ function collapseSummary(ev: AgentEvent, durationMs?: number): string {
 function UserMessageBubble({ content }: { content: string }) {
   return (
     <div className="flex justify-end">
-      <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-gray-900 text-white px-4 py-2.5 text-sm whitespace-pre-wrap">
+      <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-accent text-white px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm">
         {content}
       </div>
     </div>
@@ -416,7 +416,7 @@ function AgentEventBubble({
       <button
         type="button"
         onClick={onToggle}
-        className="flex items-center gap-1.5 text-xs text-muted hover:text-gray-700 px-2 py-1 rounded-lg hover:bg-gray-50 w-full text-left"
+        className="flex items-center gap-1.5 text-xs text-muted hover:text-foreground px-2 py-1 rounded-lg hover:bg-card-elevated w-full text-left transition-colors"
       >
         <ChevronRight className="w-3.5 h-3.5 shrink-0" />
         <span>{summary}</span>
@@ -426,23 +426,23 @@ function AgentEventBubble({
 
   return (
     <div
-      className={`rounded-xl border border-border bg-white p-3 text-sm ${
-        ev.type === "final" ? "border-emerald-200 bg-emerald-50" : ""
-      } ${ev.type === "error" ? "border-red-200 bg-red-50" : ""} ${
-        ev.type === "interrupted" ? "border-amber-200 bg-amber-50" : ""
+      className={`rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-sm ${
+        ev.type === "final" ? "border-emerald-500/40 bg-emerald-500/10" : ""
+      } ${ev.type === "error" ? "border-red-500/40 bg-red-500/10" : ""} ${
+        ev.type === "interrupted" ? "border-amber-500/40 bg-amber-500/10" : ""
       } ${
         ev.type === "goal_status" || ev.type === "goal_resume"
-          ? "border-emerald-200 bg-emerald-50/50"
+          ? "border-emerald-500/30 bg-emerald-500/8"
           : ""
       }`}
     >
       <div className="flex items-center justify-between gap-2 mb-1">
         <div className="text-xs text-muted flex items-center gap-1.5">
           {streaming && (
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
           )}
           {streaming && ev.type === "thought_delta"
-            ? "回答中"
+            ? "思考"
             : streaming && ev.type === "tool_output"
               ? "命令输出"
             : TYPE_LABEL[ev.type] || ev.type}
@@ -451,14 +451,14 @@ function AgentEventBubble({
           <button
             type="button"
             onClick={onToggle}
-            className="text-xs text-muted hover:text-gray-700 flex items-center gap-0.5"
+            className="text-xs text-muted hover:text-foreground flex items-center gap-0.5 transition-colors"
           >
             <ChevronDown className="w-3.5 h-3.5" />
             收起
           </button>
         )}
       </div>
-      <pre className="whitespace-pre-wrap font-sans m-0">{String(ev.content ?? "")}</pre>
+      <pre className="whitespace-pre-wrap font-sans m-0 text-foreground/90">{String(ev.content ?? "")}</pre>
     </div>
   );
 }
@@ -467,13 +467,23 @@ function StreamActivityRow({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 text-xs text-muted px-2 py-1">
       <span className="inline-flex gap-1">
-        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:0ms]" />
-        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:150ms]" />
-        <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:300ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:0ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:150ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:300ms]" />
       </span>
       <span>{label}</span>
     </div>
   );
+}
+
+const SCROLL_BOTTOM_THRESHOLD = 120;
+
+function scrollToBottom(el: HTMLDivElement, behavior: ScrollBehavior = "auto") {
+  if (behavior === "auto") {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  el.scrollTo({ top: el.scrollHeight, behavior });
 }
 
 function lastVisibleAgentItem(items: ChatItem[]): ChatItem | null {
@@ -485,7 +495,16 @@ function lastVisibleAgentItem(items: ChatItem[]): ChatItem | null {
 }
 
 function shouldShowActivityPulse(items: ChatItem[], streamBusy: boolean): boolean {
-  return streamBusy && items.length > 0;
+  if (!streamBusy || !items.length) return false;
+  const last = lastVisibleAgentItem(items);
+  if (last?.kind !== "agent") return true;
+  if (last.event.type === "thought_delta" && String(last.event.content || "").trim()) {
+    return false;
+  }
+  if (last.event.type === "thought" && String(last.event.content || "").trim()) {
+    return false;
+  }
+  return true;
 }
 
 function buildAgentTimestamps(items: ChatItem[]): Map<string, number> {
@@ -539,7 +558,9 @@ export function ChatMessageList({
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const agentTimes = useMemo(() => buildAgentTimestamps(items), [items]);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const lastUserIdRef = useRef<string | null>(null);
+  const [showNewMessages, setShowNewMessages] = useState(false);
 
   const lastVisibleAgentId = useMemo(() => lastVisibleAgentItem(items)?.id ?? null, [items]);
   const showActivityPulse = useMemo(
@@ -553,12 +574,47 @@ export function ChatMessageList({
 
   useEffect(() => {
     const el = scrollRef.current;
+    if (!el) return;
+
+    const onScroll = () => {
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const atBottom = distance < SCROLL_BOTTOM_THRESHOLD;
+      stickToBottomRef.current = atBottom;
+      if (atBottom) setShowNewMessages(false);
+    };
+
+    el.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => el.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const lastUser = [...items].reverse().find((item) => item.kind === "user");
+    if (!lastUser || lastUser.id === lastUserIdRef.current) return;
+    lastUserIdRef.current = lastUser.id;
+    stickToBottomRef.current = true;
+    setShowNewMessages(false);
+    const el = scrollRef.current;
+    if (el) scrollToBottom(el);
+  }, [items]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
     if (!el || !items.length) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-    if (nearBottom || streamBusy) {
-      bottomRef.current?.scrollIntoView({ behavior: streamBusy ? "auto" : "smooth" });
+    if (!stickToBottomRef.current) {
+      if (streamBusy) setShowNewMessages(true);
+      return;
     }
+    scrollToBottom(el, streamBusy ? "auto" : "smooth");
   }, [items, streamBusy, render.length]);
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setShowNewMessages(false);
+    scrollToBottom(el, "smooth");
+  };
 
   if (!items.length) return null;
 
@@ -572,7 +628,7 @@ export function ChatMessageList({
   };
 
   return (
-    <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-3">
+    <div ref={scrollRef} className="relative flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-3">
       {planProgress && (
         <PlanProgressBar
           current={planProgress.current}
@@ -613,7 +669,17 @@ export function ChatMessageList({
         );
       })}
       {showActivityPulse && <StreamActivityRow label={pulseLabel} />}
-      <div ref={bottomRef} className="h-px shrink-0" aria-hidden />
+      {showNewMessages && (
+        <div className="sticky bottom-3 flex justify-center pointer-events-none z-10">
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="pointer-events-auto px-3 py-1.5 rounded-full border border-border bg-card-elevated text-xs text-foreground shadow-panel hover:bg-border/40 transition-colors"
+          >
+            ↓ 新消息
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -651,24 +717,73 @@ export function ApprovalModal({
 }) {
   const [answer, setAnswer] = useState("");
 
+  if (paused.kind === "skill_proposal") {
+    const args = paused.arguments || {};
+    const skillName = String(args.name || "skill");
+    const description = String(args.description || "");
+    const body = String(args.body || "");
+    const preview = body.length > 600 ? `${body.slice(0, 600)}…` : body;
+    return (
+      <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+          <h3 className="font-semibold mb-2 text-foreground">保存为技能？</h3>
+          <p className="text-sm text-muted mb-3">
+            任务结束后 Agent 建议将本次工作流保存为可复用技能。
+          </p>
+          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3 space-y-2">
+            <div>
+              <div className="text-[11px] text-muted mb-0.5">名称</div>
+              <div className="text-sm font-medium text-foreground">{skillName}</div>
+            </div>
+            {description && (
+              <div>
+                <div className="text-[11px] text-muted mb-0.5">描述</div>
+                <div className="text-sm text-foreground-muted">{description}</div>
+              </div>
+            )}
+            {preview && (
+              <div>
+                <div className="text-[11px] text-muted mb-0.5">内容预览</div>
+                <pre className="text-xs font-mono whitespace-pre-wrap m-0 max-h-40 overflow-y-auto text-foreground/90">
+                  {preview}
+                </pre>
+              </div>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <button
+              className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated"
+              onClick={onDeny}
+            >
+              跳过
+            </button>
+            <button
+              className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim"
+              onClick={() => onApprove(true)}
+            >
+              保存技能
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (paused.kind === "ask_user") {
     return (
-      <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
-        <div className="bg-white rounded-xl p-6 w-full max-w-md shadow-xl">
-          <h3 className="font-semibold mb-2">Agent 提问</h3>
-          <p className="text-sm text-gray-600 mb-4">
+      <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-md shadow-panel">
+          <h3 className="font-semibold mb-2 text-foreground">Agent 提问</h3>
+          <p className="text-sm text-muted mb-4">
             {paused.question || String(paused.arguments?.question || "")}
           </p>
           <input
-            className="w-full border border-border rounded-lg px-3 py-2 mb-3"
+            className="input mb-3"
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             placeholder="输入回答..."
           />
-          <button
-            className="w-full py-2 bg-accent text-white rounded-lg"
-            onClick={() => onAnswer(answer)}
-          >
+          <button className="w-full py-2 bg-accent text-white rounded-lg hover:bg-accent-dim" onClick={() => onAnswer(answer)}>
             提交
           </button>
         </div>
@@ -682,39 +797,36 @@ export function ApprovalModal({
   const title = tool === "run_command" ? "命令审批" : "工具审批";
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
-      <div className="bg-white rounded-xl p-6 w-full max-w-lg shadow-xl max-h-[85vh] overflow-y-auto">
-        <h3 className="font-semibold mb-2">{title}</h3>
-        <p className="text-sm text-gray-600 mb-3">
-          工具 <code className="text-xs bg-gray-100 px-1 py-0.5 rounded">{tool}</code> 请求执行权限
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+      <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+        <h3 className="font-semibold mb-2 text-foreground">{title}</h3>
+        <p className="text-sm text-muted mb-3">
+          工具 <code className="text-xs bg-card-elevated px-1 py-0.5 rounded text-accent">{tool}</code> 请求执行权限
         </p>
         {command && (
-          <div className="mb-3 rounded-lg border border-border bg-gray-50 p-3">
+          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3">
             <div className="text-[11px] text-muted mb-1">命令</div>
-            <pre className="text-sm font-mono whitespace-pre-wrap m-0">{command}</pre>
+            <pre className="text-sm font-mono whitespace-pre-wrap m-0 text-foreground/90">{command}</pre>
           </div>
         )}
         {paused.warning && (
-          <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 whitespace-pre-wrap">
+          <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200 whitespace-pre-wrap">
             {paused.warning}
           </div>
         )}
         {!command && Object.keys(args).length > 0 && (
-          <div className="mb-3 rounded-lg border border-border bg-gray-50 p-3">
+          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3">
             <div className="text-[11px] text-muted mb-1">参数</div>
-            <pre className="text-xs font-mono whitespace-pre-wrap m-0 max-h-40 overflow-y-auto">
+            <pre className="text-xs font-mono whitespace-pre-wrap m-0 max-h-40 overflow-y-auto text-foreground/90">
               {formatArguments(args)}
             </pre>
           </div>
         )}
         <div className="flex gap-2">
-          <button className="flex-1 py-2 border rounded-lg" onClick={onDeny}>
+          <button className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated" onClick={onDeny}>
             拒绝
           </button>
-          <button
-            className="flex-1 py-2 bg-accent text-white rounded-lg"
-            onClick={() => onApprove(true)}
-          >
+          <button className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim" onClick={() => onApprove(true)}>
             批准
           </button>
         </div>

@@ -4,25 +4,25 @@
 
 @layer components {
   .input {
-    @apply w-full border border-border rounded-lg px-3 py-2 text-sm bg-white;
+    @apply w-full border border-border rounded-lg px-3 py-2 text-sm bg-card text-foreground placeholder:text-muted;
   }
   .btn {
-    @apply px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-blue-700;
+    @apply px-4 py-2 bg-accent text-white rounded-lg text-sm hover:bg-accent-dim transition-colors;
   }
   .btn-sm {
-    @apply px-3 py-1 text-xs border border-border rounded-lg hover:bg-gray-50;
+    @apply px-3 py-1 text-xs border border-border rounded-lg text-foreground-muted hover:bg-card-elevated hover:text-foreground transition-colors;
   }
   .card {
-    @apply border border-border rounded-xl bg-white p-3;
+    @apply border border-border rounded-xl bg-card p-3 shadow-panel;
   }
   .chat-input-shell {
-    @apply rounded-2xl border border-border bg-white shadow-sm overflow-hidden;
+    @apply rounded-2xl border border-border bg-card shadow-panel overflow-hidden;
   }
   .chat-textarea {
-    @apply w-full resize-none outline-none text-sm min-h-[88px] px-4 py-2 bg-white;
+    @apply w-full resize-none outline-none text-sm min-h-[88px] px-4 py-2 bg-card text-foreground placeholder:text-muted;
   }
   .chat-toolbar {
-    @apply flex flex-col gap-2 px-3 py-2 border-t border-border bg-[#FAFBFC] min-w-0;
+    @apply flex flex-col gap-2 px-3 py-2 border-t border-border bg-card-elevated min-w-0;
   }
   .chat-toolbar-main {
     @apply flex min-w-0 flex-1 items-center gap-2 overflow-hidden;
@@ -39,31 +39,51 @@
     }
   }
   .pill-btn {
-    @apply inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-border bg-white text-sm text-gray-700 hover:bg-gray-50;
+    @apply inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-border bg-card-elevated text-sm text-foreground-muted hover:bg-border/40 hover:text-foreground transition-colors;
   }
   .icon-btn {
-    @apply p-1.5 rounded-lg text-muted hover:text-gray-800 hover:bg-gray-100;
+    @apply p-1.5 rounded-lg text-muted hover:text-foreground hover:bg-card-elevated transition-colors;
   }
   .send-btn {
-    @apply p-2 rounded-full bg-accent text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed;
+    @apply p-2 rounded-full bg-accent text-white hover:bg-accent-dim disabled:opacity-40 disabled:cursor-not-allowed transition-colors;
   }
   .dropdown-menu {
-    @apply absolute bottom-full left-0 mb-1 min-w-[220px] max-w-[320px] max-h-56 overflow-y-auto rounded-xl border border-border bg-white shadow-lg z-20 py-1;
+    @apply absolute bottom-full left-0 mb-1 min-w-[220px] max-w-[320px] max-h-56 overflow-y-auto rounded-xl border border-border bg-card-elevated shadow-panel z-20 py-1;
   }
   .dropdown-item {
-    @apply w-full text-left px-3 py-2 text-sm hover:bg-gray-50;
+    @apply w-full text-left px-3 py-2 text-sm text-foreground-muted hover:bg-border/30 hover:text-foreground transition-colors;
   }
   .dropdown-item.active {
-    @apply bg-blue-50 text-blue-700;
+    @apply bg-accent/15 text-accent;
   }
 }
 
 body {
   margin: 0;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: #111827;
+  color: #e8ecf4;
+  background: #0c0e14;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Dark scrollbar */
+.overflow-y-auto {
+  scrollbar-color: #2a3040 transparent;
+  scrollbar-width: thin;
+}
+
+.overflow-y-auto::-webkit-scrollbar {
+  width: 8px;
+}
+
+.overflow-y-auto::-webkit-scrollbar-thumb {
+  background: #2a3040;
+  border-radius: 4px;
+}
+
+.overflow-y-auto::-webkit-scrollbar-thumb:hover {
+  background: #3a4258;
 }

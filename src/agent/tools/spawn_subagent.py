@@ -29,6 +29,8 @@ class SpawnSubagentTool(Tool):
     name = "spawn_subagent"
     description = (
         "Delegate a subtask to a specialized subagent with isolated context. "
+        "Use this instead of doing exploration or implementation yourself when the subtask is self-contained. "
+        "When role=coder and the CLI backend is available, each spawn requires user approval before running. "
         f"Roles: {_ROLE_ENUM}."
     )
 
@@ -106,8 +108,11 @@ class SpawnSubagentTool(Tool):
 class SpawnSubagentsTool(Tool):
     name = "spawn_subagents"
     description = (
-        "Run multiple independent subtasks in parallel (or serial when approval is required). "
-        "Each item needs task and optional role/context/model."
+        "Run multiple independent subtasks in parallel via subagents. "
+        "Prefer this over multiple spawn_subagent calls when tasks do not depend on each other "
+        "(e.g. research A + research B, or explore + draft). "
+        "Each item needs task and optional role/context/model. "
+        "Coder roles with CLI available require user approval before each spawn (handled before parallel run)."
     )
 
     def parameters_schema(self) -> dict[str, Any]:

@@ -24,6 +24,7 @@ type ChatInputBarProps = {
   onSend: () => void;
   onCancel?: () => void;
   busy: boolean;
+  canCancel?: boolean;
   activityLabel?: string;
   model: string;
   models: string[];
@@ -59,6 +60,7 @@ export function ChatInputBar({
   onSend,
   onCancel,
   busy,
+  canCancel,
   activityLabel,
   model,
   models,
@@ -161,23 +163,23 @@ export function ChatInputBar({
   };
 
   return (
-    <div className="p-4 border-t border-border bg-white">
+    <div className="p-4 border-t border-border bg-surface">
       <div className="chat-input-shell max-w-4xl mx-auto min-w-0 w-full">
         {busy && activityLabel && (
           <div className="flex items-center gap-2 px-3 pb-2 text-xs text-muted">
             <span className="inline-flex gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:0ms]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:150ms]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-gray-400 animate-bounce [animation-delay:300ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:0ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:150ms]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:300ms]" />
             </span>
             <span className="truncate">{activityLabel}</span>
           </div>
         )}
         <div className="flex items-center gap-2 px-3 pt-3">
-          <div className="inline-flex rounded-full border border-border bg-white p-0.5 text-xs shrink-0">
+          <div className="inline-flex rounded-full border border-border bg-card-elevated p-0.5 text-xs shrink-0">
             <button
               type="button"
-              className={`px-2.5 py-1 rounded-full ${chatMode === "auto" ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}
+              className={`px-2.5 py-1 rounded-full transition-colors ${chatMode === "auto" ? "bg-accent text-white" : "text-foreground-muted hover:bg-border/30 hover:text-foreground"}`}
               disabled={busy}
               onClick={() => onChatModeChange("auto")}
               title="本条消息：自动模式"
@@ -186,7 +188,7 @@ export function ChatInputBar({
             </button>
             <button
               type="button"
-              className={`px-2.5 py-1 rounded-full ${chatMode === "goal" ? "bg-emerald-600 text-white" : "text-gray-600 hover:bg-gray-50"}`}
+              className={`px-2.5 py-1 rounded-full transition-colors ${chatMode === "goal" ? "bg-emerald-600 text-white" : "text-foreground-muted hover:bg-border/30 hover:text-foreground"}`}
               disabled={busy}
               onClick={() => onChatModeChange("goal")}
               title="本条消息：Goal 模式"
@@ -196,10 +198,10 @@ export function ChatInputBar({
           </div>
           <button
             type="button"
-            className={`px-2.5 py-1 rounded-full text-xs border shrink-0 ${
+            className={`px-2.5 py-1 rounded-full text-xs border shrink-0 transition-colors ${
               planMode
                 ? "bg-violet-600 text-white border-violet-600"
-                : "border-border bg-white text-gray-600 hover:bg-gray-50"
+                : "border-border bg-card-elevated text-foreground-muted hover:bg-border/30 hover:text-foreground"
             }`}
             disabled={busy}
             onClick={() => onPlanModeChange(!planMode)}
@@ -269,7 +271,7 @@ export function ChatInputBar({
                   )}
                   <button
                     type="button"
-                    className="dropdown-item border-t border-border text-emerald-700"
+                    className="dropdown-item border-t border-border text-emerald-400"
                     onClick={() => {
                       setWsOpen(false);
                       void pickWorkspaceFolder();
@@ -307,7 +309,7 @@ export function ChatInputBar({
                   ))}
                   <button
                     type="button"
-                    className="dropdown-item text-emerald-700"
+                    className="dropdown-item text-emerald-400"
                     onClick={() => {
                       setCustomModelOpen(true);
                       setCustomModelInput(model && !models.includes(model) ? model : "");
@@ -388,7 +390,7 @@ export function ChatInputBar({
                 <Monitor className="w-4 h-4" />
               </button>
             )}
-            {busy && onCancel && (
+            {(canCancel ?? busy) && onCancel && (
               compact ? (
                 <button
                   type="button"

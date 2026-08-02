@@ -128,6 +128,48 @@ CODE_PATH_HINTS = re.compile(
 # standalone short verbs that often mean "change code".
 CODE_EDIT_VERBS = re.compile(r"(改|写|修|编)(一下|下|个|这个|那个)?(文件|代码|脚本|bug|函数|模块)?")
 
+DELEGATION_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(parallel|separately|multiple|split|delegate|subtask)\b"
+    r"|并行|分工|同时|多个|分别|子任务|调研|探索|实现|重构|全面|系统地"
+    r")",
+    re.I,
+)
+
+
+def prefers_subagent_delegation(
+    goal: str,
+    *,
+    has_active_plan: bool = False,
+    has_session_goal: bool = False,
+) -> bool:
+    if has_active_plan or has_session_goal:
+        return True
+    text = (goal or "").strip()
+    if len(text) >= 80:
+        return True
+    return bool(DELEGATION_KEYWORDS.search(text))
+
+
+FACTUAL_LOOKUP_KEYWORDS = re.compile(
+    r"(?:"
+    r"\b(game|movie|series|anime|brand|company|product|who is|what is)\b"
+    r"|游戏|手游|端游|电影|动漫|电视剧|角色|公司|产品|品牌|新闻|事件|体育"
+    r"|是什么|是哪个|介绍一下|了解一?下|听说过|干嘛的|做什么的|哪一款"
+    r")",
+    re.I,
+)
+
+
+def needs_factual_lookup(goal: str) -> bool:
+    """True when the user likely asks about real-world entities the model should verify online."""
+    text = (goal or "").strip()
+    if not text:
+        return False
+    if CODE_KEYWORDS.search(text) or CODE_PATH_HINTS.search(text) or CODE_EDIT_VERBS.search(text):
+        return False
+    return bool(FACTUAL_LOOKUP_KEYWORDS.search(text))
+
 
 def select_tool_names(
     *,
@@ -163,7 +205,9 @@ def select_tool_names(
     if wants_code:
         selected.update(CODE_TOOLS & available)
 
-    if RESEARCH_KEYWORDS.search(goal_text) or any(n in WEB_TOOLS for n in recent_tool_names):
+    if RESEARCH_KEYWORDS.search(goal_text) or needs_factual_lookup(goal_text) or any(
+        n in WEB_TOOLS for n in recent_tool_names
+    ):
         if settings.web_search_enabled or settings.browser_enabled:
             selected.update(WEB_TOOLS & available)
 

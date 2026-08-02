@@ -589,19 +589,35 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
     if current_group:
         agent_event_groups.append(current_group)
 
+    if user_messages and len(agent_event_groups) > len(user_messages):
+        tail = agent_event_groups[len(user_messages) - 1 :]
+        agent_event_groups = agent_event_groups[: len(user_messages) - 1]
+        merged: list[AgentEvent] = []
+        for group in tail:
+            merged.extend(group)
+        agent_event_groups.append(merged)
+
+    def _answer_from_group(group: list[AgentEvent]) -> str | None:
+        final = next((e for e in reversed(group) if e.type == "final"), None)
+        if final and final.content:
+            return final.content
+        thought = next(
+            (e for e in reversed(group) if e.type in {"thought", "thought_delta"} and e.content),
+            None,
+        )
+        if thought and thought.content:
+            return thought.content
+        return (
+            next((e.content for e in reversed(group) if e.type == "error"), None)
+            or next((e.content for e in reversed(group) if e.type == "step_limit"), None)
+            or next((e.content for e in reversed(group) if e.type == "interrupted"), None)
+        )
+
     for i, user_text in enumerate(user_messages):
         turns.append({"role": "user", "content": user_text})
         if i < len(agent_event_groups):
             group = agent_event_groups[i]
-            final = next((e for e in reversed(group) if e.type == "final"), None)
-            if final:
-                answer = final.content
-            else:
-                answer = (
-                    next((e.content for e in reversed(group) if e.type == "error"), None)
-                    or next((e.content for e in reversed(group) if e.type == "step_limit"), None)
-                    or next((e.content for e in reversed(group) if e.type == "interrupted"), None)
-                )
+            answer = _answer_from_group(group)
             turns.append(
                 {
                     "role": "agent",
@@ -640,6 +656,12 @@ def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None
             warning = command_risk_warning(str(arguments.get("command", "")))
         except Exception:
             warning = None
+    if pending.kind == "skill_proposal":
+        return {
+            "type": "paused",
+            "kind": pending.kind,
+            "arguments": tool_call if isinstance(tool_call, dict) else {},
+        }
     return {
         "type": "paused",
         "kind": pending.kind,

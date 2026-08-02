@@ -504,7 +504,7 @@ def run_subagents_parallel(
         run_id = uuid.uuid4().hex[:12]
         parent_memory.current_subagent_run_id = run_id
 
-    if settings.require_tool_approval or len(tasks) == 1:
+    if len(tasks) == 1:
         results: list[SubagentResult] = []
         sub_memories: list[TaskMemory] = []
         for spec in tasks:

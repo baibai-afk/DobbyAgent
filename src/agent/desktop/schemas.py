@@ -34,6 +34,12 @@ class SkillInitRequest(BaseModel):
     description: str = ""
 
 
+class SkillUpdateRequest(BaseModel):
+    description: str
+    body: str
+    keywords: str | None = None
+
+
 class PluginToggleRequest(BaseModel):
     name: str
     enabled: bool

@@ -177,6 +177,57 @@ def mark_node_done(nodes: list[PlanNode], node_id: str) -> bool:
     return True
 
 
+def build_plan_execution_rules(*, dag: bool = False) -> list[str]:
+    complete_tool = "complete_plan_step (or update_plan_node for DAG)" if dag else "complete_plan_step"
+    unit = "node(s)" if dag else "step above"
+    return [
+        "Rules:",
+        f"- Use tools to complete ONLY the current active {unit}.",
+        "- For read-only exploration steps, prefer spawn_subagent(role=explorer) instead of many read_file calls here.",
+        "- For implementation steps, prefer spawn_subagent(role=coder) and synthesize the handoff.",
+        f"- When the current {unit.rstrip('s')} is done with tools, call {complete_tool} (not finish_task).",
+        f"- Do NOT skip {'nodes' if dag else 'steps'} or work on later {'nodes' if dag else 'steps'} early.",
+        f"- Call finish_task only after ALL plan {'nodes are' if dag else 'steps are'} complete.",
+    ]
+
+
+def build_linear_plan_user_message(subtasks: list[str]) -> str:
+    if not subtasks:
+        return ""
+    lines = ["Execution plan:"]
+    for i, task in enumerate(subtasks, start=1):
+        lines.append(f"  {i}. {_sanitize_plan_task(task)}")
+    return "\n".join(lines)
+
+
+def build_dag_plan_user_message(result: PlanResult | None, nodes: list[PlanNode]) -> str:
+    if not nodes:
+        return ""
+    lines = ["Execution plan (DAG):"]
+    if result and result.reasoning:
+        lines.append(f"Reasoning: {result.reasoning}")
+    for node in nodes:
+        deps = f" (deps: {', '.join(node.deps)})" if node.deps else ""
+        lines.append(f"  - [{node.id}] {_sanitize_plan_task(node.task)}{deps}")
+    return "\n".join(lines)
+
+
+def _sanitize_plan_task(task: str) -> str:
+    text = str(task).strip()
+    inner = re.search(
+        r"\bspawn_subagents?\([^)]*task\s*=\s*['\"]([^'\"]+)['\"][^)]*\)",
+        text,
+        flags=re.I,
+    )
+    if inner:
+        return inner.group(1).strip()
+    text = re.sub(r"\bspawn_subagents?\([^)]*\)", "", text, flags=re.I)
+    text = re.sub(r"\s{2,}", " ", text).strip(" ,;")
+    if text:
+        return text
+    return "Complete subtask"
+
+
 def plan_prompt_section(
     result: PlanResult | None,
     nodes: list[PlanNode],
@@ -193,18 +244,11 @@ def plan_prompt_section(
     active = active_nodes(nodes)
     if active:
         node = active[0]
-        lines.append(f"Current step ({done + 1}/{total}): [{node.id}] {node.task}")
+        lines.append(f"Current step ({done + 1}/{total}): [{node.id}] {_sanitize_plan_task(node.task)}")
     for node in nodes:
         deps = f" deps={node.deps}" if node.deps else ""
-        lines.append(f"  - [{node.status}] {node.id}: {node.task}{deps}")
-    lines.extend([
-        "",
-        "Rules:",
-        "- Use tools to complete ONLY the current active node(s).",
-        "- When the current node is done with tools, call complete_plan_step (or update_plan_node for DAG).",
-        "- Do NOT skip nodes or work on later steps early.",
-        "- Call finish_task only after ALL plan nodes are complete.",
-    ])
+        lines.append(f"  - [{node.status}] {node.id}: {_sanitize_plan_task(node.task)}{deps}")
+    lines.extend([""] + build_plan_execution_rules(dag=True))
     return "\n".join(lines) + "\n"
 
 
@@ -220,18 +264,14 @@ def build_linear_plan_execution_section(
     current = subtasks[0]
     lines = [
         "ACTIVE EXECUTION PLAN (follow strictly):",
-        f"Current step ({done + 1}/{total}): {current}",
+        f"Current step ({done + 1}/{total}): {_sanitize_plan_task(current)}",
         "",
-        "Rules:",
-        "- Use tools to complete ONLY the current step above.",
-        "- When the current step is done with tools, call complete_plan_step (not finish_task).",
-        "- Do NOT skip steps or work on later steps early.",
-        "- Call finish_task only after ALL steps are complete.",
     ]
+    lines.extend(build_plan_execution_rules(dag=False))
     if len(subtasks) > 1:
         lines.append("\nRemaining steps after current:")
         for i, task in enumerate(subtasks[1:], start=done + 2):
-            lines.append(f"  {i}. {task}")
+            lines.append(f"  {i}. {_sanitize_plan_task(task)}")
     return "\n".join(lines) + "\n"
 
 

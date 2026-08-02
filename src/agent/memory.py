@@ -32,6 +32,7 @@ AgentEventType = Literal[
     "goal_status",
     "goal_resume",
     "skill_created",
+    "skill_proposed",
     "subagent_start",
     "subagent_step",
     "subagent_done",
@@ -79,7 +80,7 @@ def title_from_user_text(content: str, *, max_len: int = 40) -> str | None:
 
 @dataclass
 class PendingInteraction:
-    kind: Literal["approval", "ask_user"]
+    kind: Literal["approval", "ask_user", "skill_proposal"]
     tool_call: dict[str, Any]
     step: int
     assistant_content: str | None = None
@@ -251,25 +252,19 @@ class TaskMemory:
     def add_plan(self, subtasks: list[str]) -> None:
         self.subtasks = subtasks
         self.plan_total_steps = len(subtasks)
-        from agent.reasoning.plan import build_linear_plan_execution_section
+        from agent.reasoning.plan import build_linear_plan_user_message
 
-        plan_text = build_linear_plan_execution_section(
-            subtasks, total_steps=self.plan_total_steps
-        )
+        plan_text = build_linear_plan_user_message(subtasks)
         self.messages.append({"role": "assistant", "content": plan_text.strip()})
 
     def add_dag_plan(self, *, reasoning: str, nodes: list[Any]) -> None:
-        from agent.reasoning.plan import PlanResult, nodes_to_subtasks, plan_prompt_section
+        from agent.reasoning.plan import PlanResult, build_dag_plan_user_message, nodes_to_subtasks
 
         self.plan_nodes = nodes
         self.plan_reasoning = reasoning
         self.subtasks = nodes_to_subtasks(nodes)
         self.plan_total_steps = len(nodes)
-        plan_text = plan_prompt_section(
-            PlanResult(reasoning=reasoning, nodes=nodes),
-            nodes,
-            total_steps=self.plan_total_steps,
-        )
+        plan_text = build_dag_plan_user_message(PlanResult(reasoning=reasoning, nodes=nodes), nodes)
         self.messages.append({"role": "assistant", "content": plan_text.strip()})
 
     def sync_plan_progress_message(self) -> None:

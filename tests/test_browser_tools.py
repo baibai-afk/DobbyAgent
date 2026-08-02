@@ -47,6 +47,24 @@ class TestBrowserTools(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertIn("shot.png", result.output)
+        mock_screenshot.assert_called_once_with(session, None, full_page=False)
+
+    @patch("agent.tools.browser_tools.actions.screenshot")
+    @patch("agent.tools.browser_tools.resolve_session")
+    @patch("agent.tools.browser_tools.get_settings")
+    def test_screenshot_full_page(self, mock_settings, mock_resolve, mock_screenshot):
+        settings = MagicMock()
+        settings.browser_enabled = True
+        mock_settings.return_value = settings
+
+        session = MagicMock()
+        mock_resolve.return_value = (session, "sess-3")
+        mock_screenshot.return_value = Path("/tmp/full.png")
+
+        result = BrowserScreenshotTool().run(full_page=True, memory=TaskMemory())
+
+        self.assertTrue(result.success)
+        mock_screenshot.assert_called_once_with(session, None, full_page=True)
 
     @patch("agent.tools.browser_tools.get_settings")
     def test_disabled(self, mock_settings):

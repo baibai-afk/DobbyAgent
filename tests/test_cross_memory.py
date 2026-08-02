@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent.config import reset_settings
-from agent.cross_memory import memory_summary, read_memory, update_memory
+from agent.cross_memory import memory_summary, read_memory, recall_cross_memory, update_memory
 from agent.prompts import build_system_prompt
 from agent.tools.base import ToolRegistry
 
@@ -52,6 +52,49 @@ class TestCrossMemory(unittest.TestCase):
                     self.assertIn("Cross-session memory", prompt)
                     self.assertIn("type hints", prompt)
 
+    def test_ensure_memory_file_creates_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.cross_memory.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace
+                from agent.cross_memory import ensure_memory_file
 
-if __name__ == "__main__":
-    unittest.main()
+                path = ensure_memory_file()
+                self.assertTrue(path.is_file())
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("# User", text)
+                self.assertIn("# Project", text)
+
+    def test_index_memory_file_creates_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.kb.store.get_settings") as mock_settings, patch(
+                "agent.cross_memory.get_settings"
+            ) as mock_cross_settings, patch("agent.kb.store.index_file") as mock_index:
+                mock_settings.return_value.resolve_workspace.return_value = workspace
+                mock_cross_settings.return_value.resolve_workspace.return_value = workspace
+                from agent.kb.store import index_memory_file
+
+                rel = index_memory_file()
+                self.assertEqual(rel.replace("\\", "/"), ".agent/MEMORY.md")
+                self.assertTrue((workspace / ".agent" / "MEMORY.md").is_file())
+                mock_index.assert_called_once()
+                call_args = mock_index.call_args
+                self.assertEqual(call_args.args[0].replace("\\", "/"), ".agent/MEMORY.md")
+                self.assertEqual(call_args.kwargs.get("collection"), "memory")
+
+    def test_recall_cross_memory_fallback_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.cross_memory.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace
+                mock_settings.return_value.memory_summary_max_chars = 500
+
+                update_memory("Long project notes about deployment.", section="Project", append=False)
+
+                result = recall_cross_memory("unrelated query", max_fallback_chars=30)
+                self.assertTrue(result)
+                self.assertLessEqual(len(result), 30)
+
+
+if __name__ == "__main__":    unittest.main()

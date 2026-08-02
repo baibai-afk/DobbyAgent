@@ -86,11 +86,9 @@ def remove_kb_document(rel_path: str) -> bool:
 
 
 def index_memory_file() -> str:
-    from agent.cross_memory import memory_path
+    from agent.cross_memory import ensure_memory_file
 
-    mem_path = memory_path()
-    if not mem_path.is_file():
-        raise FileNotFoundError("No .agent/MEMORY.md file")
+    mem_path = ensure_memory_file()
     settings = get_settings()
     workspace = settings.resolve_workspace().resolve()
     rel = str(mem_path.resolve().relative_to(workspace))

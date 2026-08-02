@@ -1,9 +1,26 @@
 import type { AgentEvent } from "../api/client";
 import type { ChatItem } from "./chatTypes";
+import { nextStreamItemId } from "./chatItemId";
+
+export { nextStreamItemId } from "./chatItemId";
 
 export const DEFAULT_ACTIVITY_LABEL = "Agent 正在处理…";
 export const STARTUP_ACTIVITY_LABEL = "Agent 正在启动…";
-export const IDLE_FALLBACK_LABEL = "仍在运行，请稍候…（模型/工具执行中）";
+export const IDLE_FALLBACK_LABEL = "仍在运行，请稍候…";
+
+function lastAgentItemAt(items: ChatItem[]): number | null {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].kind === "agent") return items[i].at;
+  }
+  return null;
+}
+
+export function formatWaitSuffix(items: ChatItem[], now = Date.now()): string | null {
+  const at = lastAgentItemAt(items);
+  if (at === null) return null;
+  const seconds = Math.max(1, Math.floor((now - at) / 1000));
+  return `${seconds}s`;
+}
 
 function planProgressFromItems(items: ChatItem[]): {
   current: number;
@@ -52,35 +69,46 @@ function labelFromEvent(ev: AgentEvent, planPrefix?: string): string | null {
   if (ev.type === "status" && ev.content) {
     return `${prefix}${String(ev.content)}`;
   }
+  if (ev.type === "tool_output") {
+    const tool = String(meta.tool || "run_command");
+    const text = String(ev.content || "").trim();
+    const lines = text.split("\n").filter(Boolean);
+    const tail = lines.length ? lines[lines.length - 1] : "";
+    const snippet = tail.length > 40 ? `${tail.slice(0, 37)}…` : tail;
+    return snippet ? `${prefix}${tool} 输出: ${snippet}` : `${prefix}正在执行 ${tool}…`;
+  }
   if (ev.type === "tool_call") {
-    const step = meta.step !== undefined ? ` (step ${meta.step})` : "";
-    return `${prefix}Running ${ev.content || "tool"}${step}...`;
+    const step = meta.step !== undefined ? ` · 第 ${meta.step} 步` : "";
+    return `${prefix}正在调用 ${ev.content || "工具"}${step}…`;
   }
   if (ev.type === "thought_delta" || ev.type === "thought") {
     const text = String(ev.content || "").trim();
     if (text) {
       const snippet = text.length > 48 ? `${text.slice(0, 45)}…` : text;
-      return `${prefix}Thinking: ${snippet}`;
+      return `${prefix}思考中: ${snippet}`;
     }
-    return `${prefix}Thinking...`;
+    return `${prefix}思考中…`;
   }
   if (ev.type === "subagent_start") {
     const role = String(meta.role || "subagent");
     const task = String(ev.content || "").trim();
-    return task ? `${prefix}Sub-agent (${role}): ${task}` : `${prefix}Sub-agent (${role}) starting...`;
+    return task ? `${prefix}子 Agent (${role}): ${task}` : `${prefix}子 Agent (${role}) 启动中…`;
   }
   if (ev.type === "observe") {
-    return `${prefix}Observing results...`;
+    return `${prefix}分析结果中…`;
   }
   if (ev.type === "reflect") {
     const text = String(ev.content || "").trim();
-    return text ? `${prefix}Reflecting: ${text.slice(0, 48)}` : `${prefix}Reflecting...`;
+    return text ? `${prefix}反思: ${text.slice(0, 48)}` : `${prefix}反思中…`;
   }
   return null;
 }
 
-/** Scan all items (including hidden events) for the latest meaningful agent activity. */
-export function deriveLiveActivity(items: ChatItem[], streamBusy: boolean): string | null {
+export function deriveLiveActivity(
+  items: ChatItem[],
+  streamBusy: boolean,
+  now = Date.now()
+): string | null {
   if (!streamBusy || !items.length) return null;
 
   const plan = planProgressFromItems(items);
@@ -89,6 +117,7 @@ export function deriveLiveActivity(items: ChatItem[], streamBusy: boolean): stri
   const priority = [
     "approval_required",
     "status",
+    "tool_output",
     "tool_call",
     "thought_delta",
     "thought",
@@ -101,21 +130,38 @@ export function deriveLiveActivity(items: ChatItem[], streamBusy: boolean): stri
       const item = items[i];
       if (item.kind !== "agent" || item.event.type !== type) continue;
       const label = labelFromEvent(item.event, planPrefix);
-      if (label) return label;
+      if (label) {
+        const wait = formatWaitSuffix(items, now);
+        if (wait && now - item.at >= 4000) {
+          return `${label}（已等待 ${wait}）`;
+        }
+        return label;
+      }
     }
   }
 
   if (planPrefix) return `${planPrefix}…`;
+  const wait = formatWaitSuffix(items, now);
+  if (wait && wait !== "1s") {
+    return `${DEFAULT_ACTIVITY_LABEL}（已等待 ${wait}）`;
+  }
   return DEFAULT_ACTIVITY_LABEL;
 }
 
-let itemCounter = 0;
-export function nextStreamItemId(prefix: string): string {
-  itemCounter += 1;
-  return `${prefix}-${itemCounter}-${Date.now()}`;
-}
-
 export function mergeAgentEventIntoMessages(prev: ChatItem[], ev: AgentEvent): ChatItem[] {
+  if (ev.type === "status") {
+    const last = prev[prev.length - 1];
+    if (last?.kind === "agent" && last.event.type === "status") {
+      return [
+        ...prev.slice(0, -1),
+        {
+          ...last,
+          event: ev,
+          at: Date.now(),
+        },
+      ];
+    }
+  }
   if (ev.type === "thought_delta") {
     const last = prev[prev.length - 1];
     if (last?.kind === "agent" && last.event.type === "thought_delta") {
@@ -194,13 +240,25 @@ export function mergeAgentEventIntoMessages(prev: ChatItem[], ev: AgentEvent): C
     ];
   }
   if (ev.type === "thought") {
-    const last = prev[prev.length - 1];
-    if (last?.kind === "agent" && last.event.type === "thought_delta") {
-      return [
-        ...prev.slice(0, -1),
-        { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },
-      ];
+    let lastUserIdx = -1;
+    for (let i = prev.length - 1; i >= 0; i -= 1) {
+      if (prev[i].kind === "user") {
+        lastUserIdx = i;
+        break;
+      }
     }
+    const kept: ChatItem[] = [];
+    for (let i = 0; i < prev.length; i += 1) {
+      const item = prev[i];
+      if (i > lastUserIdx && item.kind === "agent" && item.event.type === "thought_delta") {
+        continue;
+      }
+      kept.push(item);
+    }
+    return [
+      ...kept,
+      { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },
+    ];
   }
   return [
     ...prev,

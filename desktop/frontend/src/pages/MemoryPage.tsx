@@ -95,7 +95,7 @@ export function MemoryPage() {
           <h3 className="text-sm font-medium mb-2">这是什么？</h3>
           <p className="text-sm text-gray-700 leading-relaxed">
             记忆是 Agent 的<strong>长期笔记</strong>，保存在工作区的{" "}
-            <code className="text-xs bg-white px-1 py-0.5 rounded border">.agent/MEMORY.md</code>
+            <code className="text-xs bg-card-elevated px-1 py-0.5 rounded border border-border">.agent/MEMORY.md</code>
             。对话时 Agent 会自动读取其中的用户偏好、项目背景、约定等信息；你也可以在聊天里让 Agent 帮你更新记忆。
           </p>
         </div>
@@ -116,7 +116,7 @@ export function MemoryPage() {
               <button
                 key={a.id}
                 type="button"
-                className="card p-4 text-left hover:border-accent/40 hover:bg-gray-50 transition-colors disabled:opacity-50"
+                className="card p-4 text-left hover:border-accent/40 hover:bg-border/20 transition-colors disabled:opacity-50"
                 disabled={busy !== null}
                 onClick={() => void act(a.id)}
               >

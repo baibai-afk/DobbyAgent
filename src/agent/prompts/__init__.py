@@ -56,11 +56,16 @@ def build_system_prompt(
     multi_agent_section = ""
     if include_multi_agent and settings.multi_agent_enabled:
         multi_agent_section = """
-9. For complex work, delegate subtasks with spawn_subagent / spawn_subagents.
-10. Roles: explorer/retriever (research), coder (implement via external CLI when CODER_CLI_ENABLED), reviewer/validator (check), planner (plan), creative (ideas/media), ops (deploy/schedules).
-11. Use spawn_subagents for independent parallel research; pass concise context (paths, key facts).
-12. Multi-wave pattern: parallel retrievers → arbitrate_subagent_results or validator → coder/creative → ops.
-13. After spawn_subagent(role=\"coder\"), read the Handoff JSON block; run verify_project when code or config changed.
+9. Prefer subagents for multi-step work — do NOT do everything in the main thread:
+   - Repo/code exploration or many read_file calls → spawn_subagent(role=explorer or retriever)
+   - Implementation / edits / commands → spawn_subagent(role=coder) while you coordinate
+   - 2+ independent subtasks → spawn_subagents in parallel (explorer + coder, multiple retrievers, etc.)
+   - Review / validation → spawn_subagent(role=reviewer or validator)
+10. Roles: explorer/retriever (research), coder (implement), reviewer/validator (check), planner (plan), creative (ideas/media), ops (deploy/schedules).
+11. Pass concise context (paths, constraints, key facts) in spawn context=.
+12. Multi-wave pattern: parallel retrievers → validator → coder → ops.
+13. After spawn_subagent(role=\"coder\"), read the Handoff JSON block; run verify_project when code changed.
+14. If you already spawned a subagent for the current subtask, do not repeat the same work yourself.
 """
         if settings.multi_agent_bus_enabled:
             multi_agent_section += (
@@ -157,6 +162,7 @@ Available skills (use list_skills / load_skill when a task matches):
 Active session goal: {session_goal.description}
 Do not stop until the goal is done. Call update_goal(status="complete") when finished.
 finish_task alone does not complete the session goal.
+Delegate subtasks with spawn_subagent / spawn_subagents instead of doing all work in the main thread.
 """
 
     memory_section = ""
@@ -248,6 +254,7 @@ Guidelines:
 9. When an execution plan is active, call complete_plan_step after each plan step; call finish_task only when the entire goal is done.
 10. When the task is complete (no remaining plan steps), call finish_task with a clear summary.
 11. For simple questions that need no tools, call finish_task with the answer (or reply with FINAL_ANSWER: ...). Do not leave the only answer in private reasoning.
+12. For real-world facts (games, products, news, people, companies, recent events) you are not certain about, use web_search before answering. Do not guess or deny knowledge when a quick search can verify.
 {multi_agent_section}{web_section}{rag_section}{multimodal_section}
 Available tools: {tool_names}.
 {skills_section}

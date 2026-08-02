@@ -47,7 +47,7 @@ class TestLlmWaitProgress(unittest.TestCase):
 
         types = [e.type for e in events]
         self.assertEqual(types[0], "status")
-        self.assertIn("Waiting for model", events[0].content)
+        self.assertIn("正在等待模型", events[0].content)
         self.assertIn("response", out)
         self.assertEqual(out["response"]["content"], "ok")
         # Heartbeat may or may not fire depending on timing; waiting status is required.
@@ -122,6 +122,37 @@ class TestLlmWaitProgress(unittest.TestCase):
         self.assertTrue(out.get("cancelled"))
         self.assertIn("interrupted", [e.type for e in events])
 
+    @patch("agent.loop.execute_tool_calls")
+    def test_tool_progress_joins_worker_on_cancel(self, mock_execute) -> None:
+        join_called = threading.Event()
 
-if __name__ == "__main__":
-    unittest.main()
+        def slow_execute(*_a, **_k):
+            time.sleep(1.5)
+            return []
+
+        original_join = threading.Thread.join
+
+        def tracking_join(self, timeout=None):
+            join_called.set()
+            return original_join(self, timeout=timeout)
+
+        mock_execute.side_effect = slow_execute
+
+        mem = TaskMemory()
+        mem.cancel_event = threading.Event()
+        loop = AgentLoop()
+        loop.registry = MagicMock()
+
+        calls = [{"name": "read_file", "arguments": {"path": "x"}}]
+
+        gen = loop._execute_tools_with_progress(mem, step=1, tool_label="read_file", calls=calls)
+        mem.cancel_event.set()
+
+        with patch.object(threading.Thread, "join", tracking_join):
+            events = list(gen)
+
+        self.assertTrue(join_called.is_set())
+        self.assertIn("interrupted", [e.type for e in events])
+
+
+if __name__ == "__main__":    unittest.main()

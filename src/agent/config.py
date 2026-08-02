@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     mcp_enabled: bool = True
     skills_auto_match: bool = True
     skills_auto_create: bool = True
+    skills_auto_create_confirm: bool = True
     skills_auto_create_min_steps: int = 4
     skills_auto_create_min_tools: int = 2
 
@@ -119,11 +120,14 @@ class Settings(BaseSettings):
     browser_enabled: bool = True
     browser_headless: bool = True
     browser_timeout_ms: int = 30_000
+    browser_navigation_timeout_ms: int = 15_000
+    browser_block_media: bool = True
+    browser_idle_timeout_s: int = 600
     web_search_enabled: bool = True
-    web_search_max_results: int = 5
-    web_search_backends: str = "bing,google,duckduckgo"
-    web_search_timeout: int = 25
-    web_search_retries: int = 2
+    web_search_max_results: int = 3
+    web_search_backends: str = "duckduckgo,bing,google"
+    web_search_timeout: int = 12
+    web_search_retries: int = 1
     web_search_region: str = "wt-wt"
     web_extract_max_chars: int = 8000
     vision_model: str = "gpt-4o"
@@ -297,6 +301,7 @@ class Settings(BaseSettings):
             "mcp_enabled": self.mcp_enabled,
             "skills_auto_match": self.skills_auto_match,
             "skills_auto_create": self.skills_auto_create,
+            "skills_auto_create_confirm": self.skills_auto_create_confirm,
             "skills_auto_create_min_steps": self.skills_auto_create_min_steps,
             "skills_auto_create_min_tools": self.skills_auto_create_min_tools,
             "planning_min_chars": self.planning_min_chars,
@@ -323,6 +328,9 @@ class Settings(BaseSettings):
             "schedule_max_job_runtime": self.schedule_max_job_runtime,
             "schedule_timezone": self.schedule_timezone,
             "browser_enabled": self.browser_enabled,
+            "browser_block_media": self.browser_block_media,
+            "browser_navigation_timeout_ms": self.browser_navigation_timeout_ms,
+            "browser_idle_timeout_s": self.browser_idle_timeout_s,
             "web_search_enabled": self.web_search_enabled,
             "web_search_backends": self.web_search_backends,
             "vision_model": self.vision_model,

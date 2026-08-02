@@ -131,9 +131,10 @@ def cancel_session(*, session_id: str) -> None:
     runtime = get_runtime(session_id)
     if runtime is None:
         raise ValueError(f"Session not found: {session_id}")
-    if runtime.memory.cancel_event is None:
-        runtime.memory.cancel_event = threading.Event()
-    runtime.memory.cancel_event.set()
+    with runtime.lock:
+        if runtime.memory.cancel_event is None:
+            runtime.memory.cancel_event = threading.Event()
+        runtime.memory.cancel_event.set()
 
 
 async def stream_agent_events(
@@ -176,14 +177,21 @@ async def stream_agent_events(
                         from agent.approval import command_risk_warning
 
                         warning = command_risk_warning(str(arguments.get("command", "")))
-                    paused = {
-                        "type": "paused",
-                        "kind": pending.kind,
-                        "tool": tool_name,
-                        "arguments": arguments,
-                        "question": arguments.get("question") if isinstance(arguments, dict) else None,
-                        "warning": warning,
-                    }
+                    if pending.kind == "skill_proposal":
+                        paused = {
+                            "type": "paused",
+                            "kind": pending.kind,
+                            "arguments": pending.tool_call if isinstance(pending.tool_call, dict) else {},
+                        }
+                    else:
+                        paused = {
+                            "type": "paused",
+                            "kind": pending.kind,
+                            "tool": tool_name,
+                            "arguments": arguments,
+                            "question": arguments.get("question") if isinstance(arguments, dict) else None,
+                            "warning": warning,
+                        }
                     asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
                     break
             save_session(runtime.memory, force=True)
@@ -202,24 +210,28 @@ async def stream_agent_events(
 
     session_id = runtime.memory.session_id or ""
     idle_seconds = 0.0
+    client_gone = False
     while True:
-        if disconnect is not None and await disconnect():
-            try:
-                cancel_session(session_id=session_id)
-            except ValueError:
-                pass
+        if not client_gone and disconnect is not None and await disconnect():
+            # Client closed SSE (e.g. navigated away) — keep agent running in worker thread.
+            client_gone = True
         try:
             item = await asyncio.wait_for(queue.get(), timeout=SSE_POLL_TIMEOUT)
             idle_seconds = 0.0
         except asyncio.TimeoutError:
+            if client_gone:
+                continue
             idle_seconds += SSE_POLL_TIMEOUT
             if idle_seconds >= SSE_HEARTBEAT_INTERVAL:
                 yield ": keepalive\n\n"
                 idle_seconds = 0.0
             continue
         if item is None:
-            yield "event: done\ndata: {}\n\n"
+            if not client_gone:
+                yield "event: done\ndata: {}\n\n"
             break
+        if client_gone:
+            continue
         if isinstance(item, dict):
             payload = json.dumps(item, ensure_ascii=False)
             yield f"event: paused\ndata: {payload}\n\n"
@@ -252,4 +264,10 @@ def resume_session(*, session_id: str, approved: bool | None, answer: str | None
         if not answer:
             raise ValueError("answer is required for ask_user resume.")
         apply_answer(runtime.memory, answer)
+    elif pending.kind == "skill_proposal":
+        if approved is None:
+            raise ValueError("approved is required for skill_proposal resume.")
+        from agent.interaction import apply_skill_proposal
+
+        apply_skill_proposal(runtime.memory, approved)
     return runtime

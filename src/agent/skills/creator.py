@@ -308,7 +308,7 @@ def draft_skill(llm: LLMClient, summary: str) -> SkillDraft | None:
     return _parse_draft_json(response.get("content", ""))
 
 
-def maybe_auto_create_skill(memory: TaskMemory, llm: LLMClient) -> AgentEvent | None:
+def draft_auto_skill(memory: TaskMemory, llm: LLMClient) -> SkillDraft | None:
     if not is_worth_auto_save(memory):
         return None
 
@@ -320,7 +320,10 @@ def maybe_auto_create_skill(memory: TaskMemory, llm: LLMClient) -> AgentEvent | 
     registry = get_skill_registry()
     if similar_skill_exists(registry, draft):
         return None
+    return draft
 
+
+def persist_skill_draft(draft: SkillDraft, memory: TaskMemory) -> AgentEvent | None:
     settings = get_settings()
     workspace = settings.resolve_workspace()
     try:
@@ -340,3 +343,10 @@ def maybe_auto_create_skill(memory: TaskMemory, llm: LLMClient) -> AgentEvent | 
         content=f"Saved skill '{draft.name}'",
         metadata={"name": draft.name, "path": str(path), "auto": True},
     )
+
+
+def maybe_auto_create_skill(memory: TaskMemory, llm: LLMClient) -> AgentEvent | None:
+    draft = draft_auto_skill(memory, llm)
+    if draft is None:
+        return None
+    return persist_skill_draft(draft, memory)

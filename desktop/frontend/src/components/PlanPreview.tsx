@@ -13,12 +13,12 @@ type PlanPreviewProps = {
 
 function nodeStatusClass(status?: string): string {
   if (status === "done" || status === "skipped") {
-    return "border-emerald-200 bg-emerald-50/80";
+    return "border-emerald-500/30 bg-emerald-500/10";
   }
   if (status === "active") {
-    return "border-violet-300 bg-violet-50 ring-1 ring-violet-200";
+    return "border-violet-500/40 bg-violet-500/10 ring-1 ring-violet-500/30";
   }
-  return "border-border bg-gray-50/80";
+  return "border-border bg-card-elevated";
 }
 
 function nodeBadgeClass(status?: string): string {
@@ -28,7 +28,7 @@ function nodeBadgeClass(status?: string): string {
   if (status === "active") {
     return "bg-violet-600";
   }
-  return "bg-gray-400";
+  return "bg-foreground-muted";
 }
 
 export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps) {
@@ -44,9 +44,9 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4">
       {reasoning && (
-        <div className="rounded-lg border border-violet-100 bg-violet-50/60 p-3">
-          <div className="text-xs font-medium text-violet-700 mb-1">推理</div>
-          <p className="text-sm text-gray-700 whitespace-pre-wrap m-0">{reasoning}</p>
+        <div className="rounded-lg border border-violet-500/30 bg-violet-500/10 p-3">
+          <div className="text-xs font-medium text-violet-300 mb-1">推理</div>
+          <p className="text-sm text-foreground-muted whitespace-pre-wrap m-0">{reasoning}</p>
         </div>
       )}
 
@@ -68,7 +68,7 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
                   {node.id && planNodes?.length ? (
                     <div className="text-[11px] text-muted font-mono mb-0.5">{node.id}</div>
                   ) : null}
-                  <div className="text-sm text-gray-800">{node.task}</div>
+                  <div className="text-sm text-foreground">{node.task}</div>
                   {node.deps && node.deps.length > 0 && (
                     <div className="text-[11px] text-muted mt-1">
                       依赖: {node.deps.join(", ")}
@@ -77,7 +77,7 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
                   {node.status && node.status !== "pending" && (
                     <div
                       className={`text-[11px] mt-1 ${
-                        node.status === "active" ? "text-violet-700 font-medium" : "text-emerald-600"
+                        node.status === "active" ? "text-violet-300 font-medium" : "text-emerald-400"
                       }`}
                     >
                       {node.status === "active" ? "进行中" : node.status}

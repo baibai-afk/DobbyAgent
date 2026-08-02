@@ -107,7 +107,7 @@ export function KnowledgePage() {
           <button
             onClick={() => setSelectedCollection(null)}
             className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${
-              selectedCollection === null ? "bg-gray-900 text-white" : "hover:bg-gray-100"
+              selectedCollection === null ? "bg-accent text-white" : "hover:bg-border/30"
             }`}
           >
             全部
@@ -117,7 +117,7 @@ export function KnowledgePage() {
               key={c.collection}
               onClick={() => setSelectedCollection(c.collection)}
               className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${
-                selectedCollection === c.collection ? "bg-gray-900 text-white" : "hover:bg-gray-100"
+                selectedCollection === c.collection ? "bg-accent text-white" : "hover:bg-border/30"
               }`}
             >
               {c.collection}
@@ -132,7 +132,7 @@ export function KnowledgePage() {
         <div className="flex-1 card overflow-auto min-h-0">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border bg-gray-50 text-left">
+              <tr className="border-b border-border bg-card-elevated text-left">
                 <th className="px-4 py-2 font-medium">文件名</th>
                 <th className="px-4 py-2 font-medium w-28">集合</th>
                 <th className="px-4 py-2 font-medium w-20">操作</th>
@@ -147,7 +147,7 @@ export function KnowledgePage() {
                 </tr>
               )}
               {docs.map((d) => (
-                <tr key={d.path} className="border-b border-border last:border-0 hover:bg-gray-50">
+                <tr key={d.path} className="border-b border-border last:border-0 hover:bg-border/20">
                   <td className="px-4 py-2 truncate" title={d.path}>
                     {d.filename}
                   </td>

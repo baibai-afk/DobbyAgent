@@ -19,7 +19,7 @@ class WebSearchTool(Tool):
     name = "web_search"
     description = (
         "Search the web and return titles, URLs, and snippets. "
-        "Uses multiple backends (bing/google/duckduckgo)."
+        "Runs duckduckgo/bing/google in parallel and returns the first good hit."
     )
 
     def parameters_schema(self) -> dict[str, Any]:

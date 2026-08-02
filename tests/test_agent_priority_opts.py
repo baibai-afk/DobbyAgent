@@ -48,6 +48,26 @@ class TestSimpleQaTools(unittest.TestCase):
         )
         self.assertIsNone(schemas)
 
+    def test_factual_qa_gets_web_search_tools(self) -> None:
+        registry = ToolRegistry()
+        for name in ("finish_task", "ask_user", "web_search", "extract_page", "read_file"):
+            tool = DummyTool()
+            tool.name = name
+            registry.register(tool)
+        mem = TaskMemory()
+        with patch.object(get_settings(), "web_search_enabled", True):
+            schemas = _tool_schemas_for_step(
+                mem,
+                goal="三角洲行动是什么游戏？",
+                step=1,
+                registry=registry,
+                subagent_mode=False,
+            )
+        self.assertIsNotNone(schemas)
+        names = {s["function"]["name"] for s in schemas or []}
+        self.assertIn("web_search", names)
+        self.assertIn("finish_task", names)
+
 
 class TestEventCompaction(unittest.TestCase):
     def setUp(self) -> None:

@@ -90,9 +90,11 @@ class TestSpawnSubagent(unittest.TestCase):
         self.assertIn("A", result.output)
         self.assertIn("B", result.output)
 
+    @patch("agent.multi.runner.ThreadPoolExecutor")
     @patch("agent.multi.runner._execute_subagent")
-    def test_parallel_serial_when_approval_required(self, mock_execute):
+    def test_parallel_when_approval_required_no_coder_cli(self, mock_execute, mock_executor_cls):
         from agent.multi.runner import SubagentResult, SubagentRunBuffer
+        from concurrent.futures import Future
 
         def fake_execute(**kwargs):
             task = kwargs["task"]
@@ -101,6 +103,15 @@ class TestSpawnSubagent(unittest.TestCase):
             return result, buffer, TaskMemory(subagent_depth=1)
 
         mock_execute.side_effect = fake_execute
+
+        def submit(fn, index, spec):
+            fut: Future = Future()
+            fut.set_result(fn(index, spec))
+            return fut
+
+        pool = mock_executor_cls.return_value.__enter__.return_value
+        pool.submit.side_effect = submit
+
         with patch("agent.multi.runner.get_settings") as mock_settings:
             mock_settings.return_value.require_tool_approval = True
             mock_settings.return_value.subagent_max_parallel = 3
@@ -110,7 +121,7 @@ class TestSpawnSubagent(unittest.TestCase):
                 parent_memory=TaskMemory(),
             )
         self.assertEqual(len(results), 2)
-        self.assertEqual(mock_execute.call_count, 2)
+        mock_executor_cls.assert_called_once()
 
     @patch("agent.loop.AgentLoop")
     def test_bus_attached_when_enabled(self, mock_loop_cls):

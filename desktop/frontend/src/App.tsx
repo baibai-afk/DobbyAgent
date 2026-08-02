@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AppShell } from "./layout/AppShell";
 import { ChatProvider } from "./context/ChatContext";
+import { ChatStreamProvider } from "./context/ChatStreamContext";
 import { PreviewProvider } from "./context/PreviewContext";
 import { ChatPage } from "./pages/ChatPage";
 import { SkillsPage } from "./pages/SkillsPage";
@@ -14,6 +15,7 @@ export default function App() {
   return (
     <ChatProvider>
       <PreviewProvider>
+        <ChatStreamProvider>
         <BrowserRouter>
         <Routes>
           <Route element={<AppShell />}>
@@ -27,6 +29,7 @@ export default function App() {
           </Route>
         </Routes>
       </BrowserRouter>
+        </ChatStreamProvider>
       </PreviewProvider>
     </ChatProvider>
   );

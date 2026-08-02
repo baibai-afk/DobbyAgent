@@ -54,7 +54,7 @@ export type AgentEvent = {
 
 export type PausedPayload = {
   type: "paused";
-  kind: "approval" | "ask_user";
+  kind: "approval" | "ask_user" | "skill_proposal";
   tool?: string;
   arguments?: Record<string, unknown>;
   question?: string;
@@ -206,6 +206,32 @@ export async function initSkill(name: string, description: string) {
   return request<{ path: string; name: string }>("/api/skills/init", {
     method: "POST",
     body: JSON.stringify({ name, description }),
+  });
+}
+
+export async function getSkill(name: string) {
+  return request<{
+    name: string;
+    description: string;
+    body: string;
+    keywords?: string;
+    path: string;
+  }>(`/api/skills/${encodeURIComponent(name)}`);
+}
+
+export async function updateSkill(
+  name: string,
+  body: { description: string; body: string; keywords?: string }
+) {
+  return request<{ path: string; name: string }>(`/api/skills/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteSkill(name: string) {
+  return request<{ status: string; name: string }>(`/api/skills/${encodeURIComponent(name)}`, {
+    method: "DELETE",
   });
 }
 

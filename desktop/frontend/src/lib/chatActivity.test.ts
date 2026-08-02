@@ -39,7 +39,7 @@ describe("deriveLiveActivity", () => {
       agentItem("tool_call", "read_file", { step: 3 }),
     ];
     expect(deriveLiveActivity(items, true)).toBe(
-      "Subtask 2/5: Fix bug — Running read_file (step 3)..."
+      "Subtask 2/5: Fix bug — 正在调用 read_file · 第 3 步…"
     );
   });
 
@@ -97,20 +97,54 @@ describe("mergeAgentEventIntoMessages", () => {
     }
   });
 
-  it("replaces tool_output preview with tool_result", () => {
-    const withPreview = mergeAgentEventIntoMessages([], {
-      type: "tool_output",
-      content: "partial",
+  it("replaces thought_delta preview when final thought arrives", () => {
+    const withStatus = mergeAgentEventIntoMessages(
+      mergeAgentEventIntoMessages([], {
+        type: "thought_delta",
+        content: "Hello",
+      }),
+      {
+        type: "status",
+        content: "Still waiting",
+      }
+    );
+    const final = mergeAgentEventIntoMessages(withStatus, {
+      type: "thought",
+      content: "Hello world",
     });
-    const withResult = mergeAgentEventIntoMessages(withPreview, {
+    expect(final).toHaveLength(2);
+    if (final[0].kind === "agent") {
+      expect(final[0].event.type).toBe("status");
+    }
+    if (final[1].kind === "agent") {
+      expect(final[1].event.type).toBe("thought");
+      expect(final[1].event.content).toBe("Hello world");
+    }
+  });
+
+  it("replaces tool_output preview when tool_result arrives", () => {
+    const withOutput = mergeAgentEventIntoMessages([], {
+      type: "tool_output",
+      content: "line1\n",
+      metadata: { tool: "run_command" },
+    });
+    const withMore = mergeAgentEventIntoMessages(withOutput, {
+      type: "tool_output",
+      content: "line2\n",
+      metadata: { tool: "run_command" },
+    });
+    const final = mergeAgentEventIntoMessages(withMore, {
       type: "tool_result",
-      content: "full output",
+      content: "done",
       metadata: { tool: "run_command", success: true },
     });
-    expect(withResult).toHaveLength(1);
-    if (withResult[0].kind === "agent") {
-      expect(withResult[0].event.type).toBe("tool_result");
-      expect(withResult[0].event.content).toBe("full output");
-    }
+    const toolOutputs = final.filter(
+      (item) => item.kind === "agent" && item.event.type === "tool_output"
+    );
+    expect(toolOutputs).toHaveLength(0);
+    const results = final.filter(
+      (item) => item.kind === "agent" && item.event.type === "tool_result"
+    );
+    expect(results).toHaveLength(1);
   });
 });
