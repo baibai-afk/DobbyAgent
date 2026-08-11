@@ -597,6 +597,10 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
             merged.extend(group)
         agent_event_groups.append(merged)
 
+    if user_messages and not agent_event_groups and memory.events:
+        agent_event_groups = [[] for _ in range(max(0, len(user_messages) - 1))]
+        agent_event_groups.append(list(memory.events))
+
     def _answer_from_group(group: list[AgentEvent]) -> str | None:
         final = next((e for e in reversed(group) if e.type == "final"), None)
         if final and final.content:
@@ -635,6 +639,12 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
         "title": memory.title,
         "turns": turns,
         "pending": _pending_public(memory.pending),
+        "attachments": [item.to_dict() for item in memory.attachments],
+        "meta": {
+            "user_turns": len(user_messages),
+            "agent_groups": len(agent_event_groups),
+            "event_count": len(memory.events),
+        },
         "events": [
             {"type": e.type, "content": e.content, "metadata": e.metadata}
             for e in memory.events
@@ -662,6 +672,16 @@ def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None
             "kind": pending.kind,
             "arguments": tool_call if isinstance(tool_call, dict) else {},
         }
+    if pending.kind == "approval" and tool_name == "spawn_subagents":
+        from agent.tools.spawn_subagent import coder_tasks_from_arguments
+
+        coder_tasks = coder_tasks_from_arguments(arguments if isinstance(arguments, dict) else {})
+        if coder_tasks:
+            arguments = {
+                **(arguments if isinstance(arguments, dict) else {}),
+                "coder_tasks": coder_tasks,
+                "count": len(coder_tasks),
+            }
     return {
         "type": "paused",
         "kind": pending.kind,

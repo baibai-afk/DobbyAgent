@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import queue
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from agent.browser.errors import BrowserNotAvailableError
 from agent.config import get_settings
+
+T = TypeVar("T")
+_SHUTDOWN = object()
 
 _BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
 
@@ -183,30 +188,99 @@ class BrowserSessionManager:
             self._playwright = None
 
 
-_manager: BrowserSessionManager | None = None
+class _BrowserExecutor:
+    """Run Playwright sync API on one dedicated thread (greenlet-bound)."""
+
+    def __init__(self) -> None:
+        self._task_queue: queue.Queue[Any] = queue.Queue()
+        self._manager = BrowserSessionManager()
+        self._thread = threading.Thread(
+            target=self._worker_loop,
+            name="playwright-browser",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _worker_loop(self) -> None:
+        while True:
+            item = self._task_queue.get()
+            if item is _SHUTDOWN:
+                try:
+                    self._manager.shutdown()
+                except Exception:
+                    pass
+                break
+            fn, result_queue = item
+            try:
+                result_queue.put(("ok", fn()))
+            except BaseException as exc:
+                result_queue.put(("err", exc))
+
+    def run(self, fn: Callable[[], T]) -> T:
+        if threading.current_thread() is self._thread:
+            return fn()
+        result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+        self._task_queue.put((fn, result_queue))
+        kind, payload = result_queue.get()
+        if kind == "err":
+            raise payload
+        return payload
+
+    def shutdown(self) -> None:
+        self._task_queue.put(_SHUTDOWN)
+        self._thread.join(timeout=15.0)
+
+
+_executor: _BrowserExecutor | None = None
+_executor_lock = threading.Lock()
+
+
+def _get_executor() -> _BrowserExecutor:
+    global _executor
+    if _executor is None:
+        with _executor_lock:
+            if _executor is None:
+                _executor = _BrowserExecutor()
+    return _executor
+
+
+def browser_thread_call(fn: Callable[[], T]) -> T:
+    """Execute Playwright work on the dedicated browser thread."""
+    return _get_executor().run(fn)
+
+
+def is_playwright_thread_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return "cannot switch to a different thread" in msg or "greenlet.error" in msg
 
 
 def get_browser_manager() -> BrowserSessionManager:
-    global _manager
-    if _manager is None:
-        _manager = BrowserSessionManager()
-    return _manager
+    """Return the browser session manager (must only be used on the browser thread)."""
+    return _get_executor()._manager
 
 
 def reset_browser_manager() -> None:
-    global _manager
-    if _manager is not None:
-        _manager.shutdown()
-    _manager = None
+    global _executor
+    with _executor_lock:
+        if _executor is None:
+            return
+        executor = _executor
+        _executor = None
+    executor.shutdown()
 
 
 def close_browser_session(session_id: str | None) -> None:
     if not session_id:
         return
-    get_browser_manager().close(session_id)
+
+    def _close() -> None:
+        get_browser_manager().close(session_id)
+
+    browser_thread_call(_close)
 
 
 def resolve_session(memory: Any) -> tuple[BrowserSession, str]:
+    """Resolve or create a browser session. Must run on the dedicated browser thread."""
     manager = get_browser_manager()
     session_id: str | None = None
     if memory is not None:

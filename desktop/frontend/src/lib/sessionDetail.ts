@@ -26,17 +26,20 @@ export function sessionDetailToChatItems(detail: {
       });
     }
     if (turn.content) {
-      const hasFinal = (turn.events || []).some((ev) => ev.type === "final");
-      const hasTerminal = (turn.events || []).some((ev) =>
+      const events = turn.events || [];
+      const hasFinal = events.some((ev) => ev.type === "final");
+      const hasTerminal = events.some((ev) =>
         ["error", "step_limit", "interrupted"].includes(ev.type)
       );
-      if (!hasFinal) {
+      const finalFromEvents = events.find((ev) => ev.type === "final")?.content;
+      const content = String(turn.content || finalFromEvents || "");
+      if (!hasFinal && content) {
         items.push({
           kind: "agent",
           id: nextChatItemId("agent"),
           event: {
-            type: hasTerminal && !turn.content ? "error" : "final",
-            content: String(turn.content),
+            type: hasTerminal && !content ? "error" : "final",
+            content,
             metadata: { via: "session_detail" },
           },
           at: (at += 1),

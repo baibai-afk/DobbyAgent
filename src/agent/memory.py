@@ -33,6 +33,7 @@ AgentEventType = Literal[
     "goal_resume",
     "skill_created",
     "skill_proposed",
+    "skill_proposal_dismissed",
     "subagent_start",
     "subagent_step",
     "subagent_done",

@@ -7,8 +7,8 @@ from typing import Any
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from agent.desktop.chat import create_draft_runtime, get_runtime, remove_runtime
-from agent.desktop.schemas import SessionAttachRequest, SessionCreateRequest
-from agent.ingest.attach import attach_files
+from agent.desktop.schemas import SessionAttachRequest, SessionCreateRequest, SessionDetachRequest
+from agent.ingest.attach import attach_files, detach_attachment
 from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -79,6 +79,7 @@ def api_attach_paths(session_id: str, body: SessionAttachRequest) -> dict[str, A
     return {
         "count": len(attached),
         "attached": [item.to_dict() for item in attached],
+        "attachments": [item.to_dict() for item in memory.attachments],
     }
 
 
@@ -111,6 +112,27 @@ async def api_attach_files(session_id: str, files: list[UploadFile] = File(...))
     return {
         "count": len(attached),
         "attached": [item.to_dict() for item in attached],
+        "attachments": [item.to_dict() for item in memory.attachments],
+    }
+
+
+@router.delete("/{session_id}/attachments")
+def api_detach_attachment(session_id: str, body: SessionDetachRequest) -> dict[str, Any]:
+    memory = _load_memory(session_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not body.path.strip():
+        raise HTTPException(status_code=400, detail="path is required")
+    removed = detach_attachment(memory, body.path)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    save_session(memory, force=True)
+    runtime = _runtime_for_session(session_id)
+    if runtime is not None:
+        runtime.memory = memory
+    return {
+        "ok": True,
+        "attachments": [item.to_dict() for item in memory.attachments],
     }
 
 

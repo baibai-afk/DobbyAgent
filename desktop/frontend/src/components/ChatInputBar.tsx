@@ -40,7 +40,7 @@ type ChatInputBarProps = {
   onWorkspaceChange: (path: string) => void;
   sessionId: string | null;
   onSessionNeeded: () => Promise<string>;
-  onAttach?: (count: number) => void;
+  onAttach?: (payload: { count: number; attachments: import("../api/client").SessionAttachment[] }) => void;
   compact?: boolean;
 };
 
@@ -114,7 +114,7 @@ export function ChatInputBar({
     if (!paths.length) return;
     const sid = sessionId || (await onSessionNeeded());
     const result = await attachToSession(sid, paths);
-    onAttach?.(result.count);
+    onAttach?.({ count: result.count, attachments: result.attachments || [] });
   };
 
   const onPickAttach = async () => {
@@ -130,7 +130,7 @@ export function ChatInputBar({
     if (!files?.length) return;
     const sid = sessionId || (await onSessionNeeded());
     const result = await attachFilesToSession(sid, Array.from(files));
-    onAttach?.(result.count);
+    onAttach?.({ count: result.count, attachments: result.attachments || [] });
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 

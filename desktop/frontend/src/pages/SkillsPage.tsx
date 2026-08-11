@@ -31,6 +31,23 @@ export function SkillsPage() {
   const [editBody, setEditBody] = useState("");
   const [editKeywords, setEditKeywords] = useState("");
   const [editLoading, setEditLoading] = useState(false);
+  const [previewName, setPreviewName] = useState<string | null>(null);
+  const [previewBody, setPreviewBody] = useState("");
+  const [msgOk, setMsgOk] = useState(false);
+  const [workspaceSkillsRoot, setWorkspaceSkillsRoot] = useState("");
+
+  const canMutateSkill = (row: SkillRow) => {
+    if (row.source === "plugin") return false;
+    const root = workspaceSkillsRoot.replace(/\\/g, "/");
+    if (!root) return row.source !== "plugin";
+    const normalizedPath = row.path.replace(/\\/g, "/");
+    return normalizedPath.includes(`${root}/.agent/skills/`);
+  };
+
+  const setStatusMsg = (text: string, ok = false) => {
+    setMsg(text);
+    setMsgOk(ok);
+  };
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -39,6 +56,7 @@ export function SkillsPage() {
       setRows(skills);
       const root = String(settings.workspace_root || "").replace(/\\/g, "/");
       setSkillsDir(root ? `${root}/.agent/skills` : ".agent/skills");
+      setWorkspaceSkillsRoot(root);
     } catch {
       setRows([]);
     } finally {
@@ -53,17 +71,31 @@ export function SkillsPage() {
   const onInit = async () => {
     const idError = validateSkillId(name);
     if (idError) {
-      setMsg(idError);
+      setStatusMsg(idError);
       return;
     }
     try {
       await initSkill(name.trim(), desc.trim());
-      setMsg(`已创建「${name.trim()}」`);
+      setStatusMsg(`已创建「${name.trim()}」`, true);
       setName("");
       setDesc("");
       await reload();
     } catch (e) {
-      setMsg(String(e));
+      setStatusMsg(String(e));
+    }
+  };
+
+  const openPreview = async (skillName: string) => {
+    if (previewName === skillName) {
+      setPreviewName(null);
+      return;
+    }
+    try {
+      const detail = await getSkill(skillName);
+      setPreviewName(skillName);
+      setPreviewBody(detail.body || "");
+    } catch (e) {
+      setStatusMsg(String(e));
     }
   };
 
@@ -76,7 +108,7 @@ export function SkillsPage() {
       setEditBody(detail.body || "");
       setEditKeywords(detail.keywords || "");
     } catch (e) {
-      setMsg(String(e));
+      setStatusMsg(String(e));
     } finally {
       setEditLoading(false);
     }
@@ -90,11 +122,11 @@ export function SkillsPage() {
         body: editBody.trim(),
         keywords: editKeywords.trim() || undefined,
       });
-      setMsg(`已更新「${editing}」`);
+      setStatusMsg(`已更新「${editing}」`, true);
       setEditing(null);
       await reload();
     } catch (e) {
-      setMsg(String(e));
+      setStatusMsg(String(e));
     }
   };
 
@@ -102,11 +134,11 @@ export function SkillsPage() {
     if (!window.confirm(`确定删除技能「${skillName}」？此操作不可撤销。`)) return;
     try {
       await deleteSkill(skillName);
-      setMsg(`已删除「${skillName}」`);
+      setStatusMsg(`已删除「${skillName}」`, true);
       if (editing === skillName) setEditing(null);
       await reload();
     } catch (e) {
-      setMsg(String(e));
+      setStatusMsg(String(e));
     }
   };
 
@@ -145,7 +177,9 @@ export function SkillsPage() {
               初始化技能
             </button>
           </div>
-          {msg && <p className="text-xs text-muted mt-2">{msg}</p>}
+          {msg && (
+            <p className={`text-xs mt-2 ${msgOk ? "text-emerald-400" : "text-muted"}`}>{msg}</p>
+          )}
         </section>
 
         <section className="flex-1 min-h-0 flex flex-col">
@@ -166,10 +200,18 @@ export function SkillsPage() {
             </div>
           ) : (
             <ul className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3 content-start">
-              {rows.map((r) => (
+              {rows.map((r) => {
+                const mutable = canMutateSkill(r);
+                return (
                 <li key={r.name} className="card p-4 hover:border-border transition-colors">
                   <div className="flex items-start justify-between gap-2 mb-2">
-                    <div className="font-medium text-base">{r.name}</div>
+                    <button
+                      type="button"
+                      className="font-medium text-base text-left hover:text-accent"
+                      onClick={() => void openPreview(r.name)}
+                    >
+                      {r.name}
+                    </button>
                     {r.source && (
                       <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-card-elevated text-muted">
                         {r.source}
@@ -177,6 +219,12 @@ export function SkillsPage() {
                     )}
                   </div>
                   <p className="text-sm text-foreground-muted line-clamp-3">{r.description || "无描述"}</p>
+                  {previewName === r.name && previewBody && (
+                    <pre className="mt-2 text-[11px] text-muted whitespace-pre-wrap font-mono max-h-32 overflow-y-auto bg-card-elevated rounded p-2 border border-border">
+                      {previewBody.slice(0, 400)}
+                      {previewBody.length > 400 ? "…" : ""}
+                    </pre>
+                  )}
                   <p className="text-[11px] text-muted mt-3 truncate font-mono" title={r.path}>
                     {r.path}
                   </p>
@@ -184,21 +232,24 @@ export function SkillsPage() {
                     <button
                       className="btn-sm flex items-center gap-1"
                       onClick={() => void openEdit(r.name)}
-                      disabled={editLoading}
+                      disabled={editLoading || !mutable}
+                      title={mutable ? "编辑" : "插件或外部技能不可编辑"}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       编辑
                     </button>
                     <button
-                      className="btn-sm flex items-center gap-1 text-red-400 hover:text-red-300"
+                      className="btn-sm flex items-center gap-1 text-red-400 hover:text-red-300 disabled:opacity-40"
                       onClick={() => void onDelete(r.name)}
+                      disabled={!mutable}
+                      title={mutable ? "删除" : "插件或外部技能不可删除"}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       删除
                     </button>
                   </div>
                 </li>
-              ))}
+              );})}
             </ul>
           )}
         </section>

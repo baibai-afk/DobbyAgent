@@ -263,6 +263,9 @@ class Settings(BaseSettings):
             "workspace_root": str(self.workspace_root),
             "max_steps": self.max_steps,
             "shell_timeout": self.shell_timeout,
+            "skills_auto_create": self.skills_auto_create,
+            "skills_auto_create_confirm": self.skills_auto_create_confirm,
+            "subagent_max_parallel": self.subagent_max_parallel,
         }
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -404,11 +407,16 @@ def _merge_stored_settings(settings: Settings) -> Settings:
         "default_model",
         "max_steps",
         "shell_timeout",
+        "skills_auto_create",
+        "skills_auto_create_confirm",
+        "subagent_max_parallel",
     ):
         value = stored.get(field)
         if value is not None and value != "":
-            if field in {"max_steps", "shell_timeout"}:
+            if field in {"max_steps", "shell_timeout", "subagent_max_parallel"}:
                 updates[field] = int(value)
+            elif field in {"skills_auto_create", "skills_auto_create_confirm"}:
+                updates[field] = bool(value)
             else:
                 updates[field] = value
 
@@ -472,6 +480,18 @@ def update_settings(updates: dict[str, Any]) -> Settings:
             raise ValueError("shell_timeout must be between 1 and 3600 seconds")
         data["shell_timeout"] = timeout
 
+    if "skills_auto_create" in updates and updates["skills_auto_create"] is not None:
+        data["skills_auto_create"] = bool(updates["skills_auto_create"])
+
+    if "skills_auto_create_confirm" in updates and updates["skills_auto_create_confirm"] is not None:
+        data["skills_auto_create_confirm"] = bool(updates["skills_auto_create_confirm"])
+
+    if "subagent_max_parallel" in updates and updates["subagent_max_parallel"] is not None:
+        parallel = int(updates["subagent_max_parallel"])
+        if parallel < 1 or parallel > 8:
+            raise ValueError("subagent_max_parallel must be between 1 and 8")
+        data["subagent_max_parallel"] = parallel
+
     if "custom_models" in updates and updates["custom_models"] is not None:
         existing = get_custom_models()
         data["custom_models"] = merge_custom_models_patch(existing, updates["custom_models"])
@@ -501,6 +521,9 @@ def update_settings(updates: dict[str, Any]) -> Settings:
         "max_steps",
         "shell_timeout",
         "workspace_root",
+        "skills_auto_create",
+        "skills_auto_create_confirm",
+        "subagent_max_parallel",
     ):
         if key in data:
             bootstrap[key] = data[key]

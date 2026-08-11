@@ -72,6 +72,10 @@ class SessionAttachRequest(BaseModel):
     paths: list[str]
 
 
+class SessionDetachRequest(BaseModel):
+    path: str
+
+
 class SettingsPatchRequest(BaseModel):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
@@ -83,6 +87,9 @@ class SettingsPatchRequest(BaseModel):
     add_custom_model: str | None = None
     add_custom_model_entry: dict[str, Any] | None = None
     remove_custom_model: str | None = None
+    skills_auto_create: bool | None = None
+    skills_auto_create_confirm: bool | None = None
+    subagent_max_parallel: int | None = None
 
 
 class TestModelRequest(BaseModel):

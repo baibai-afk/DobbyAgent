@@ -3,11 +3,14 @@ import {
   CustomModelEntry,
   SessionGoal,
   createDraftSession,
+  detachSessionAttachment,
   getSessionDetail,
   getSessionGoal,
   getSettings,
   patchSettings,
+  type SessionAttachment,
 } from "../api/client";
+import { AttachmentChips } from "../components/AttachmentChips";
 import { useChatContext } from "../context/ChatContext";
 import { useChatStream } from "../context/ChatStreamContext";
 import { usePreview } from "../context/PreviewContext";
@@ -53,6 +56,7 @@ export function ChatPage() {
   const [workspace, setWorkspace] = useState("");
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
   const [attachMsg, setAttachMsg] = useState("");
+  const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
   const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
   const [goalStatus, setGoalStatus] = useState("");
   const prevSessionIdRef = useRef<string | null>(null);
@@ -68,6 +72,7 @@ export function ChatPage() {
 
     if (sessionId === null) {
       if (prev !== null) clearSessionMessages(null);
+      setAttachments([]);
       closePreview();
       return;
     }
@@ -81,6 +86,7 @@ export function ChatPage() {
         if (cancelled) return;
         const loaded = sessionDetailToChatItems(detail);
         setMessages(loaded.length > 0 ? loaded : []);
+        setAttachments(detail.attachments || []);
         if (!detail.running) {
           restorePaused(pendingToPaused(detail.pending));
         }
@@ -208,6 +214,17 @@ export function ChatPage() {
     });
   };
 
+  const onDetachAttachment = async (path: string) => {
+    if (!sessionId) return;
+    try {
+      const result = await detachSessionAttachment(sessionId, path);
+      setAttachments(result.attachments || []);
+      setAttachMsg("已移除附件");
+    } catch (e) {
+      setAttachMsg(String(e));
+    }
+  };
+
   const empty = !messages.length && !busy;
   const previewOpen = target !== null;
   const goalForSession =
@@ -250,9 +267,20 @@ export function ChatPage() {
               </div>
             </div>
           ) : (
-            <ChatMessageList items={messages} streamBusy={busy} activityLabel={activityLabel} />
+            <ChatMessageList
+              items={messages}
+              streamBusy={busy}
+              activityLabel={activityLabel}
+              previewOpen={previewOpen}
+            />
           )}
         </div>
+
+        <AttachmentChips
+          attachments={attachments}
+          onDetach={(path) => void onDetachAttachment(path)}
+          disabled={busy}
+        />
 
         {attachMsg && (
           <div className="px-4 py-1 text-xs text-muted text-center shrink-0">{attachMsg}</div>
@@ -280,7 +308,20 @@ export function ChatPage() {
           onWorkspaceChange={(path) => void onWorkspaceChange(path)}
           sessionId={sessionId}
           onSessionNeeded={ensureSession}
-          onAttach={(count) => setAttachMsg(`已附加 ${count} 个文件`)}
+          onAttach={({ count, attachments: added }) => {
+            setAttachMsg(`已附加 ${count} 个文件`);
+            if (added.length) {
+              setAttachments((prev) => {
+                const merged = [...prev];
+                for (const item of added) {
+                  if (!merged.some((m) => m.path === item.path)) merged.push(item);
+                }
+                return merged;
+              });
+            } else if (sessionId) {
+              void getSessionDetail(sessionId).then((d) => setAttachments(d.attachments || []));
+            }
+          }}
           compact={previewOpen}
         />
       </div>

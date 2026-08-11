@@ -184,6 +184,18 @@ async def stream_agent_events(
                             "arguments": pending.tool_call if isinstance(pending.tool_call, dict) else {},
                         }
                     else:
+                        if pending.kind == "approval" and tool_name == "spawn_subagents":
+                            from agent.tools.spawn_subagent import coder_tasks_from_arguments
+
+                            coder_tasks = coder_tasks_from_arguments(
+                                arguments if isinstance(arguments, dict) else {}
+                            )
+                            if coder_tasks:
+                                arguments = {
+                                    **(arguments if isinstance(arguments, dict) else {}),
+                                    "coder_tasks": coder_tasks,
+                                    "count": len(coder_tasks),
+                                }
                         paused = {
                             "type": "paused",
                             "kind": pending.kind,
@@ -193,6 +205,8 @@ async def stream_agent_events(
                             "warning": warning,
                         }
                     asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
+                    with runtime.lock:
+                        runtime.running = False
                     break
             save_session(runtime.memory, force=True)
         except Exception as exc:

@@ -123,6 +123,36 @@ class TestSpawnSubagent(unittest.TestCase):
         self.assertEqual(len(results), 2)
         mock_executor_cls.assert_called_once()
 
+    @patch("agent.tools.spawn_subagent.run_subagents_parallel")
+    def test_spawn_subagents_batch_coder_approval_once(self, mock_parallel):
+        from agent.tools.spawn_subagent import SpawnSubagentsTool
+
+        approvals: list[tuple[str, dict]] = []
+
+        def callback(name, args):
+            approvals.append((name, args))
+            return True
+
+        mock_parallel.return_value = []
+        tool = SpawnSubagentsTool()
+        memory = TaskMemory()
+        memory.approval_callback = callback
+        with patch("agent.tools.spawn_subagent._needs_coder_cli_approval", return_value=True):
+            with patch("agent.tools.spawn_subagent.get_settings") as mock_settings:
+                mock_settings.return_value.multi_agent_enabled = True
+                mock_settings.return_value.require_tool_approval = True
+                result = tool.run(
+                    tasks=[
+                        {"task": "fix a", "role": "coder"},
+                        {"task": "fix b", "role": "coder"},
+                    ],
+                    memory=memory,
+                )
+        self.assertTrue(result.success)
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0][0], "spawn_subagents")
+        self.assertEqual(len(approvals[0][1].get("coder_tasks", [])), 2)
+
     @patch("agent.loop.AgentLoop")
     def test_bus_attached_when_enabled(self, mock_loop_cls):
         def fake_stream(goal, mem, resume=False):

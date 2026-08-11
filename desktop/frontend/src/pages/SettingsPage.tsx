@@ -85,6 +85,9 @@ export function SettingsPage() {
   const [msg, setMsg] = useState("");
   const [testResults, setTestResults] = useState<ModelTestLine[]>([]);
   const [testing, setTesting] = useState(false);
+  const [skillsAutoCreate, setSkillsAutoCreate] = useState(true);
+  const [skillsAutoCreateConfirm, setSkillsAutoCreateConfirm] = useState(true);
+  const [subagentMaxParallel, setSubagentMaxParallel] = useState(3);
 
   const reload = () =>
     getSettings().then((s) => {
@@ -93,6 +96,11 @@ export function SettingsPage() {
       setShellTimeout(Number(s.shell_timeout) > 0 ? Number(s.shell_timeout) : 30);
       setModels((s.models as string[]) || []);
       setCustomModels(((s.custom_models as CustomModelEntry[]) || []).map(toDraft));
+      setSkillsAutoCreate(s.skills_auto_create !== false);
+      setSkillsAutoCreateConfirm(s.skills_auto_create_confirm !== false);
+      setSubagentMaxParallel(
+        Number(s.subagent_max_parallel) > 0 ? Number(s.subagent_max_parallel) : 3
+      );
     });
 
   useEffect(() => {
@@ -107,6 +115,9 @@ export function SettingsPage() {
     }
     if (model) body.default_model = model;
     if (shellTimeout > 0) body.shell_timeout = shellTimeout;
+    body.skills_auto_create = skillsAutoCreate;
+    body.skills_auto_create_confirm = skillsAutoCreateConfirm;
+    body.subagent_max_parallel = subagentMaxParallel;
     body.custom_models = customModels.map((item) => ({
       model: item.model.trim(),
       label: item.label.trim(),
@@ -248,6 +259,40 @@ export function SettingsPage() {
             onChange={(e) => setShellTimeout(Math.max(1, Math.min(3600, Number(e.target.value) || 30)))}
           />
         </label>
+
+        <div className="space-y-3 border border-border rounded-lg p-4 bg-card-elevated">
+          <p className="text-sm font-medium">Agent 行为</p>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={skillsAutoCreate}
+              onChange={(e) => setSkillsAutoCreate(e.target.checked)}
+            />
+            任务结束后自动建议保存技能
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={skillsAutoCreateConfirm}
+              onChange={(e) => setSkillsAutoCreateConfirm(e.target.checked)}
+            />
+            保存技能前询问确认
+          </label>
+          <label className="block text-sm">
+            子 Agent 最大并行数
+            <span className="text-muted text-xs ml-2">1–8</span>
+            <input
+              className="input mt-1 w-28"
+              type="number"
+              min={1}
+              max={8}
+              value={subagentMaxParallel}
+              onChange={(e) =>
+                setSubagentMaxParallel(Math.max(1, Math.min(8, Number(e.target.value) || 3)))
+              }
+            />
+          </label>
+        </div>
 
         <div className="space-y-3">
           <div>

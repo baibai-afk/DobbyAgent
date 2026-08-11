@@ -1118,6 +1118,11 @@ class AgentLoop:
                     result=ToolResult(success=False, output="User denied the operation."),
                 )
             else:
+                if call.get("name") == "spawn_subagents":
+                    from agent.tools.spawn_subagent import coder_tasks_from_arguments
+
+                    if coder_tasks_from_arguments(call.get("arguments", {})):
+                        mem.trust_tool("spawn_subagents_coder")
                 mem.trust_tool(call["name"])
                 executed = execute_tool_calls(
                     [call], self.registry, mem, approval_callback=lambda *_: True
@@ -1196,6 +1201,15 @@ class AgentLoop:
                 if event is not None:
                     mem.record_event(event)
                     yield event
+            else:
+                name = str(draft_data.get("name", "")).strip() or "skill"
+                dismissed = AgentEvent(
+                    type="skill_proposal_dismissed",
+                    content=f"Skipped saving skill '{name}'",
+                    metadata={"name": name},
+                )
+                mem.record_event(dismissed)
+                yield dismissed
             return
 
     def _continue_remaining(

@@ -60,7 +60,7 @@ def parse_plan_response(content: str) -> PlanResult | None:
     subtasks = data.get("subtasks", [])
     if isinstance(subtasks, list) and subtasks:
         nodes = [
-            PlanNode(id=f"n{i + 1}", task=str(t).strip(), deps=[f"n{i}"] if i > 0 else [])
+            PlanNode(id=f"n{i + 1}", task=_sanitize_plan_task(str(t).strip()), deps=[f"n{i}"] if i > 0 else [])
             for i, t in enumerate(subtasks)
             if str(t).strip()
         ]
@@ -80,6 +80,7 @@ def _parse_nodes(raw_nodes: list[Any]) -> list[PlanNode]:
         task = str(item.get("task", "")).strip()
         if not node_id or not task:
             continue
+        task = _sanitize_plan_task(task)
         deps = [str(d) for d in item.get("deps", []) if str(d).strip()]
         status = str(item.get("status", "pending"))
         nodes.append(PlanNode(id=node_id, task=task, deps=deps, status=status))

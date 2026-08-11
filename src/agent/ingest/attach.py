@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agent.config import get_settings
 from agent.ingest.inbox import Attachment, copy_to_inbox
 from agent.memory import TaskMemory
 
@@ -25,6 +26,25 @@ def attach_files(memory: TaskMemory, paths: list[str]) -> list[Attachment]:
             memory.attachments.append(attachment)
         attached.append(attachment)
     return attached
+
+
+def detach_attachment(memory: TaskMemory, path: str, *, delete_file: bool = True) -> bool:
+    target = path.strip()
+    if not target:
+        return False
+    before = len(memory.attachments)
+    memory.attachments = [item for item in memory.attachments if item.path != target]
+    if len(memory.attachments) == before:
+        return False
+    if delete_file:
+        settings = get_settings()
+        file_path = settings.resolve_workspace() / target
+        if file_path.is_file():
+            try:
+                file_path.unlink()
+            except OSError:
+                pass
+    return True
 
 
 def format_attachments_summary(memory: TaskMemory) -> str:

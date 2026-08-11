@@ -93,7 +93,7 @@ export function MemoryPage() {
         {/* 说明 */}
         <div className="card p-4 bg-blue-50/50 border-blue-100">
           <h3 className="text-sm font-medium mb-2">这是什么？</h3>
-          <p className="text-sm text-gray-700 leading-relaxed">
+          <p className="text-sm text-foreground-muted leading-relaxed">
             记忆是 Agent 的<strong>长期笔记</strong>，保存在工作区的{" "}
             <code className="text-xs bg-card-elevated px-1 py-0.5 rounded border border-border">.agent/MEMORY.md</code>
             。对话时 Agent 会自动读取其中的用户偏好、项目背景、约定等信息；你也可以在聊天里让 Agent 帮你更新记忆。
@@ -152,7 +152,7 @@ export function MemoryPage() {
                 暂无内容。在对话中说「记住我喜欢用 TypeScript」或「更新 MEMORY.md」，Agent 会帮你写入。
               </p>
             ) : (
-              <pre className="text-sm whitespace-pre-wrap font-sans text-gray-800 m-0">{content}</pre>
+              <pre className="text-sm whitespace-pre-wrap font-sans text-foreground m-0">{content}</pre>
             )}
           </div>
         </section>

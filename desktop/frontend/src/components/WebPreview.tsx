@@ -32,7 +32,7 @@ export function WebPreview({ url }: { url: string }) {
             ? "该网页无法在应用内嵌入预览（可能被站点禁止 iframe）。"
             : "浏览器开发模式下无法内嵌网页预览。"}
         </p>
-        <p className="text-xs font-mono text-gray-600 break-all max-w-full">{url}</p>
+        <p className="text-xs font-mono text-foreground-muted break-all max-w-full">{url}</p>
         <button type="button" className="btn flex items-center gap-1" onClick={openExternal}>
           <ExternalLink className="w-4 h-4" />
           在系统浏览器打开

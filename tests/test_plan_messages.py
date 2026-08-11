@@ -1,12 +1,13 @@
 import unittest
 
 from agent.reasoning.plan import (
+    PlanNode,
+    PlanResult,
     build_dag_plan_user_message,
     build_linear_plan_user_message,
     build_plan_execution_rules,
+    parse_plan_response,
     plan_prompt_section,
-    PlanNode,
-    PlanResult,
 )
 
 
@@ -39,6 +40,17 @@ class TestPlanMessages(unittest.TestCase):
         self.assertIn("spawn_subagent", section)
         user_msg = build_dag_plan_user_message(PlanResult(reasoning="test", nodes=nodes), nodes)
         self.assertNotIn("Rules:", user_msg)
+
+    def test_parse_plan_response_sanitizes_tasks(self) -> None:
+        raw = (
+            '{"subtasks": ["Search repo", "spawn_subagent(role=explorer, task=\'find x\')"], '
+            '"reasoning": "test"}'
+        )
+        result = parse_plan_response(raw)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertNotIn("spawn_subagent", result.nodes[0].task)
+        self.assertIn("find x", result.nodes[1].task)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,33 @@ def _needs_coder_cli_approval(role: str) -> bool:
     return available
 
 
+def coder_tasks_from_arguments(arguments: dict[str, Any] | None) -> list[dict[str, str]]:
+    if not isinstance(arguments, dict):
+        return []
+    raw_tasks = arguments.get("tasks")
+    if not isinstance(raw_tasks, list):
+        return []
+    preview: list[dict[str, str]] = []
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            continue
+        task = str(item.get("task", "")).strip()
+        if not task:
+            continue
+        role = str(item.get("role", "general"))
+        if not _needs_coder_cli_approval(role):
+            continue
+        preview.append(
+            {
+                "task": task,
+                "role": "coder",
+                "context": str(item.get("context") or ""),
+                "model": str(item.get("model") or ""),
+            }
+        )
+    return preview
+
+
 class SpawnSubagentTool(Tool):
     name = "spawn_subagent"
     description = (
@@ -161,27 +188,34 @@ class SpawnSubagentsTool(Tool):
         if not specs:
             return ToolResult(success=False, output="No valid tasks in tasks array.")
 
-        if settings.require_tool_approval and memory.approval_callback is not None:
-            for spec in specs:
-                if not _needs_coder_cli_approval(spec.role):
-                    continue
-                decision = memory.approval_callback(
-                    "spawn_subagent",
-                    {
-                        "task": spec.task,
-                        "role": "coder",
-                        "context": spec.context or "",
-                        "model": spec.model or "",
-                    },
+        coder_specs = [spec for spec in specs if _needs_coder_cli_approval(spec.role)]
+        if (
+            settings.require_tool_approval
+            and memory.approval_callback is not None
+            and coder_specs
+            and "spawn_subagents_coder" not in (memory.trusted_tools or frozenset())
+        ):
+            coder_tasks = [
+                {
+                    "task": spec.task,
+                    "role": "coder",
+                    "context": spec.context or "",
+                    "model": spec.model or "",
+                }
+                for spec in coder_specs
+            ]
+            decision = memory.approval_callback(
+                "spawn_subagents",
+                {"coder_tasks": coder_tasks, "count": len(coder_tasks), "tasks": tasks},
+            )
+            if decision is None:
+                return ToolResult(
+                    success=False,
+                    output=coder_cli_spawn_warning(coder_specs[0].task),
+                    pending=True,
                 )
-                if decision is None:
-                    return ToolResult(
-                        success=False,
-                        output=coder_cli_spawn_warning(spec.task),
-                        pending=True,
-                    )
-                if not decision:
-                    return ToolResult(success=False, output="User denied coder subagent spawn.")
+            if not decision:
+                return ToolResult(success=False, output="User denied coder subagent spawn.")
 
         results = run_subagents_parallel(
             specs,

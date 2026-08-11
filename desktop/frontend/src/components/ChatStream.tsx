@@ -21,6 +21,9 @@ const TYPE_LABEL: Record<string, string> = {
   replan: "重规划",
   goal_status: "Goal 状态",
   goal_resume: "Goal 继续",
+  skill_proposed: "技能建议",
+  skill_created: "技能已保存",
+  skill_proposal_dismissed: "技能已跳过",
   plan: "计划",
   subagent_start: "子 Agent",
   subagent_done: "子 Agent",
@@ -381,6 +384,10 @@ function collapseSummary(ev: AgentEvent, durationMs?: number): string {
       const hint = String(ev.metadata?.phase || ev.metadata?.tool || "处理中").trim();
       return `状态 · ${hint.slice(0, 48)}`;
     }
+    case "skill_proposed":
+    case "skill_created":
+    case "skill_proposal_dismissed":
+      return String(ev.content || TYPE_LABEL[ev.type] || ev.type).slice(0, 64);
     default:
       return TYPE_LABEL[ev.type] || ev.type;
   }
@@ -549,10 +556,12 @@ export function ChatMessageList({
   items,
   streamBusy = false,
   activityLabel,
+  previewOpen = false,
 }: {
   items: ChatItem[];
   streamBusy?: boolean;
   activityLabel?: string;
+  previewOpen?: boolean;
 }) {
   const { render, cards } = useMemo(() => buildTimeline(items), [items]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -670,7 +679,11 @@ export function ChatMessageList({
       })}
       {showActivityPulse && <StreamActivityRow label={pulseLabel} />}
       {showNewMessages && (
-        <div className="sticky bottom-3 flex justify-center pointer-events-none z-10">
+        <div
+          className={`sticky flex justify-center pointer-events-none z-10 ${
+            previewOpen ? "bottom-24 right-4" : "bottom-24"
+          }`}
+        >
           <button
             type="button"
             onClick={jumpToLatest}
@@ -793,6 +806,44 @@ export function ApprovalModal({
 
   const tool = paused.tool || "tool";
   const args = paused.arguments || {};
+  const coderTasks = Array.isArray(args.coder_tasks) ? (args.coder_tasks as Array<Record<string, unknown>>) : [];
+  if (tool === "spawn_subagents" && coderTasks.length > 0) {
+    return (
+      <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
+        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+          <h3 className="font-semibold mb-2 text-foreground">子 Agent 批量审批</h3>
+          <p className="text-sm text-muted mb-3">
+            以下 {coderTasks.length} 个 Coder 子任务将并行执行，是否批准？
+          </p>
+          <ul className="mb-4 space-y-2 max-h-48 overflow-y-auto">
+            {coderTasks.map((item, index) => (
+              <li
+                key={index}
+                className="rounded-lg border border-border bg-card-elevated p-2 text-sm text-foreground-muted"
+              >
+                {String(item.task || `Task ${index + 1}`)}
+              </li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            <button
+              className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated"
+              onClick={onDeny}
+            >
+              拒绝
+            </button>
+            <button
+              className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim"
+              onClick={() => onApprove(true)}
+            >
+              全部批准
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const command = tool === "run_command" ? String(args.command || "") : "";
   const title = tool === "run_command" ? "命令审批" : "工具审批";
 

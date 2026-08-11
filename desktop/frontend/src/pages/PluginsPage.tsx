@@ -87,7 +87,7 @@ export function PluginsPage() {
             <Puzzle className="w-4 h-4" />
             这是什么？
           </h3>
-          <p className="text-sm text-gray-700 leading-relaxed">
+          <p className="text-sm text-foreground-muted leading-relaxed">
             插件是<strong>可安装的功能扩展包</strong>，安装后存放在{" "}
             <code className="text-xs bg-card-elevated px-1 py-0.5 rounded border border-border">{pluginsDir || ".agent/plugins"}</code>
             。启用后 Agent 会自动加载其中的技能、提示词配置、任务模板或 MCP 工具。

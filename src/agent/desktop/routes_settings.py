@@ -48,6 +48,12 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         updates["add_custom_model_entry"] = body.add_custom_model_entry
     if body.remove_custom_model:
         updates["remove_custom_model"] = body.remove_custom_model
+    if body.skills_auto_create is not None:
+        updates["skills_auto_create"] = body.skills_auto_create
+    if body.skills_auto_create_confirm is not None:
+        updates["skills_auto_create_confirm"] = body.skills_auto_create_confirm
+    if body.subagent_max_parallel is not None:
+        updates["subagent_max_parallel"] = body.subagent_max_parallel
     if updates:
         try:
             update_settings(updates)

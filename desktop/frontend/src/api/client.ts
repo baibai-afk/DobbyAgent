@@ -115,6 +115,13 @@ export async function listSessions(limit = 20) {
   );
 }
 
+export type SessionAttachment = {
+  path: string;
+  kind: string;
+  original_name: string;
+  ingested_at?: number;
+};
+
 export async function getSessionDetail(sessionId: string) {
   return request<{
     session_id: string;
@@ -125,6 +132,8 @@ export async function getSessionDetail(sessionId: string) {
       events?: AgentEvent[];
     }>;
     events: AgentEvent[];
+    attachments?: SessionAttachment[];
+    meta?: { user_turns?: number; agent_groups?: number; event_count?: number };
     pending?: PausedPayload | null;
     running?: boolean;
   }>(`/api/sessions/${sessionId}`);
@@ -176,13 +185,14 @@ export async function goalAction(
 }
 
 export async function attachToSession(sessionId: string, paths: string[]) {
-  return request<{ count: number; attached: Array<Record<string, unknown>> }>(
-    `/api/sessions/${sessionId}/attach`,
-    {
-      method: "POST",
-      body: JSON.stringify({ paths }),
-    }
-  );
+  return request<{
+    count: number;
+    attached: Array<Record<string, unknown>>;
+    attachments: SessionAttachment[];
+  }>(`/api/sessions/${sessionId}/attach`, {
+    method: "POST",
+    body: JSON.stringify({ paths }),
+  });
 }
 
 export async function attachFilesToSession(sessionId: string, files: File[]) {
@@ -193,7 +203,21 @@ export async function attachFilesToSession(sessionId: string, files: File[]) {
     body: form,
   });
   if (!res.ok) throw new Error(await res.text());
-  return res.json() as Promise<{ count: number; attached: Array<Record<string, unknown>> }>;
+  return res.json() as Promise<{
+    count: number;
+    attached: Array<Record<string, unknown>>;
+    attachments: SessionAttachment[];
+  }>;
+}
+
+export async function detachSessionAttachment(sessionId: string, path: string) {
+  return request<{ ok: boolean; attachments: SessionAttachment[] }>(
+    `/api/sessions/${sessionId}/attachments`,
+    {
+      method: "DELETE",
+      body: JSON.stringify({ path }),
+    }
+  );
 }
 
 export async function listSkills() {

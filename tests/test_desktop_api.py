@@ -168,18 +168,64 @@ class TestDesktopApi(unittest.TestCase):
             instance.run_stream.side_effect = fake_stream
             with patch("agent.desktop.chat.build_agent_registry"):
                 with patch("agent.desktop.chat.new_session_id", return_value="sess-approve"):
-                    stream_res = self.client.post(
+                    with self.client.stream(
+                        "POST",
                         "/api/chat/stream",
                         json={"message": "run bash"},
-                    )
+                    ) as stream_res:
+                        body = stream_res.read().decode("utf-8")
                     resume_res = self.client.post(
                         "/api/chat/resume",
                         json={"session_id": "sess-approve", "approved": True},
                     )
-        self.assertEqual(stream_res.status_code, 200)
-        self.assertIn("paused", stream_res.text)
+        self.assertIn("paused", body)
         self.assertEqual(resume_res.status_code, 200)
         self.assertIn("final", resume_res.text)
+
+    def test_session_attach_and_detach(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "note.txt"
+            file_path.write_text("hello attach", encoding="utf-8")
+            from agent.config import Settings
+
+            settings = Settings(workspace_root=Path(tmp))
+            with patch("agent.config.get_settings", return_value=settings):
+                with patch("agent.desktop.routes_sessions.load_session") as mock_load:
+                    memory = TaskMemory(session_id="sess-attach2")
+                    mock_load.return_value = memory
+                    with patch("agent.desktop.routes_sessions.save_session"):
+                        attach_res = self.client.post(
+                            "/api/sessions/sess-attach2/attach",
+                            json={"paths": [str(file_path)]},
+                        )
+                        path = attach_res.json()["attachments"][0]["path"]
+                        detach_res = self.client.request(
+                            "DELETE",
+                            "/api/sessions/sess-attach2/attachments",
+                            json={"path": path},
+                        )
+            self.assertEqual(attach_res.status_code, 200)
+            self.assertEqual(attach_res.json()["count"], 1)
+            self.assertEqual(len(attach_res.json()["attachments"]), 1)
+            self.assertEqual(detach_res.status_code, 200)
+            self.assertEqual(detach_res.json()["attachments"], [])
+
+    def test_patch_agent_behavior_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            resolved = str(workspace.resolve())
+            self.client.patch("/api/settings", json={"workspace_root": resolved})
+            res = self.client.patch(
+                "/api/settings",
+                json={
+                    "skills_auto_create_confirm": False,
+                    "skills_auto_create": True,
+                    "subagent_max_parallel": 5,
+                },
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertFalse(res.json()["skills_auto_create_confirm"])
+            self.assertEqual(res.json()["subagent_max_parallel"], 5)
 
     def test_memory_show(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
