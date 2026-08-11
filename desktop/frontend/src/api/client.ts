@@ -220,51 +220,6 @@ export async function detachSessionAttachment(sessionId: string, path: string) {
   );
 }
 
-export type BrowserLiveState = {
-  active: boolean;
-  session_id?: string;
-  url?: string;
-  title?: string;
-  screenshot?: string | null;
-  viewport_width?: number;
-  viewport_height?: number;
-  screenshot_at?: number;
-};
-
-export async function getBrowserState(sessionId: string, refresh = false) {
-  const q = refresh ? "?refresh=true" : "";
-  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser${q}`);
-}
-
-export async function browserNavigate(sessionId: string, url: string) {
-  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/navigate`, {
-    method: "POST",
-    body: JSON.stringify({ url }),
-  });
-}
-
-export async function browserClick(sessionId: string, x: number, y: number, normalized = true) {
-  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/click`, {
-    method: "POST",
-    body: JSON.stringify({ x, y, normalized }),
-  });
-}
-
-export async function browserTypeText(
-  sessionId: string,
-  text: string,
-  opts?: { selector?: string; clear?: boolean }
-) {
-  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/type`, {
-    method: "POST",
-    body: JSON.stringify({
-      text,
-      selector: opts?.selector,
-      clear: opts?.clear ?? true,
-    }),
-  });
-}
-
 export async function listSkills() {
   return request<Array<{ name: string; description: string; path: string; source: string }>>(
     "/api/skills"
