@@ -90,6 +90,23 @@ class SettingsPatchRequest(BaseModel):
     skills_auto_create: bool | None = None
     skills_auto_create_confirm: bool | None = None
     subagent_max_parallel: int | None = None
+    vision_model: str | None = None
+
+
+class BrowserNavigateRequest(BaseModel):
+    url: str
+
+
+class BrowserClickRequest(BaseModel):
+    x: float
+    y: float
+    normalized: bool = True
+
+
+class BrowserTypeRequest(BaseModel):
+    text: str
+    selector: str | None = None
+    clear: bool = True
 
 
 class TestModelRequest(BaseModel):

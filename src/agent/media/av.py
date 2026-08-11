@@ -107,7 +107,7 @@ def ocr_image(path: Path) -> str:
             return text.strip()
     settings = get_settings()
     result = complete_vision(
-        model=settings.vision_model,
+        model=settings.effective_vision_model(),
         question="Extract all visible text from this image. Return plain text only.",
         image_paths=[path],
     )
@@ -122,7 +122,7 @@ def analyze_video_frames(path: Path, question: str) -> str:
     lines: list[str] = []
     for index, frame in enumerate(frames):
         result = complete_vision(
-            model=settings.vision_model,
+            model=settings.effective_vision_model(),
             question=question,
             image_paths=[frame],
         )

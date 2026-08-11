@@ -9,6 +9,7 @@ import litellm
 from litellm import completion, image_generation
 
 from agent.config import get_settings
+from agent.custom_models import litellm_extras_for_model
 
 litellm.suppress_debug_info = True
 
@@ -18,6 +19,13 @@ def _encode_image(path: Path) -> tuple[str, str]:
     mime = mime or "image/png"
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return mime, data
+
+
+def _vision_completion_extras(model: str) -> dict[str, Any]:
+    extras = dict(litellm_extras_for_model(model))
+    if "deepseek" in model.lower():
+        extras["drop_params"] = True
+    return extras
 
 
 def complete_vision(
@@ -40,6 +48,7 @@ def complete_vision(
         messages=[{"role": "user", "content": content}],
         timeout=settings.llm_timeout,
         num_retries=settings.llm_retries,
+        **(_vision_completion_extras(model)),
     )
     message = response.choices[0].message
     return {

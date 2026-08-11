@@ -54,6 +54,8 @@ def api_patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         updates["skills_auto_create_confirm"] = body.skills_auto_create_confirm
     if body.subagent_max_parallel is not None:
         updates["subagent_max_parallel"] = body.subagent_max_parallel
+    if body.vision_model is not None:
+        updates["vision_model"] = body.vision_model.strip()
     if updates:
         try:
             update_settings(updates)

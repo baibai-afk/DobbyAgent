@@ -3,15 +3,18 @@ import { usePreview } from "../context/PreviewContext";
 import { PlanPreview } from "./PlanPreview";
 import { TextFilePreview } from "./TextFilePreview";
 import { WebPreview } from "./WebPreview";
+import { BrowserLivePreview } from "./BrowserLivePreview";
 
 export function PreviewPanel() {
-  const { target, fileData, loading, error, close, refresh } = usePreview();
+  const { target, fileData, loading, error, close, refresh, browserRefreshKey } = usePreview();
 
   if (!target) return null;
 
   const title =
     target.kind === "plan"
       ? "执行计划"
+      : target.kind === "browser"
+        ? "Agent 浏览器"
       : target.kind === "file"
         ? fileData?.filename || target.path
         : target.url.replace(/^https?:\/\//, "").slice(0, 48);
@@ -66,6 +69,9 @@ export function PreviewPanel() {
         )}
         {error && (
           <div className="p-4 text-sm text-red-600 whitespace-pre-wrap">{error}</div>
+        )}
+        {target.kind === "browser" && (
+          <BrowserLivePreview sessionId={target.sessionId} refreshKey={browserRefreshKey} />
         )}
         {target.kind === "url" && !error && <WebPreview url={target.url} />}
         {target.kind === "file" && fileData?.kind === "text" && (

@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     web_search_retries: int = 1
     web_search_region: str = "wt-wt"
     web_extract_max_chars: int = 8000
-    vision_model: str = "gpt-4o"
+    vision_model: str = ""
     image_model: str = "dall-e-3"
     tts_provider: str = "auto"
     tts_voice: str = "alloy"
@@ -232,6 +232,17 @@ class Settings(BaseSettings):
 
     def resolve_workspace(self) -> Path:
         return self.workspace_root.resolve()
+
+    _LEGACY_VISION_DEFAULT = "gpt-4o"
+
+    def effective_vision_model(self) -> str:
+        """Vision model for analyze_image/OCR fallback; defaults to the chat model."""
+        chosen = (self.vision_model or "").strip()
+        if not chosen:
+            return self.default_model
+        if chosen == self._LEGACY_VISION_DEFAULT and not self.openai_api_key:
+            return self.default_model
+        return chosen
 
     def get_command_whitelist(self) -> list[str]:
         return [part.strip().lower() for part in self.command_whitelist.split(",") if part.strip()]
@@ -337,6 +348,7 @@ class Settings(BaseSettings):
             "web_search_enabled": self.web_search_enabled,
             "web_search_backends": self.web_search_backends,
             "vision_model": self.vision_model,
+            "effective_vision_model": self.effective_vision_model(),
             "image_model": self.image_model,
             "tts_provider": self.tts_provider,
             "collaborative_critic_model": self.collaborative_critic_model,

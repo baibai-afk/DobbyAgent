@@ -63,6 +63,12 @@ class BrowserSession:
     context: Any
     browser: Any
     last_used: float = field(default_factory=time.monotonic)
+    last_url: str = ""
+    last_title: str = ""
+    last_screenshot_b64: str | None = None
+    last_screenshot_at: float = 0.0
+    viewport_width: int = 1280
+    viewport_height: int = 720
 
 
 @dataclass

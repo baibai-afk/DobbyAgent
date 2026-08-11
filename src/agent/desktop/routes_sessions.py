@@ -7,7 +7,17 @@ from typing import Any
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from agent.desktop.chat import create_draft_runtime, get_runtime, remove_runtime
-from agent.desktop.schemas import SessionAttachRequest, SessionCreateRequest, SessionDetachRequest
+from agent.desktop.schemas import (
+    BrowserClickRequest,
+    BrowserNavigateRequest,
+    BrowserTypeRequest,
+    SessionAttachRequest,
+    SessionCreateRequest,
+    SessionDetachRequest,
+)
+from agent.browser.errors import BrowserSessionError
+from agent.browser.live import get_live_browser_state, user_click, user_navigate, user_type
+from agent.security.url_guard import UrlGuardError
 from agent.ingest.attach import attach_files, detach_attachment
 from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session
 
@@ -134,6 +144,66 @@ def api_detach_attachment(session_id: str, body: SessionDetachRequest) -> dict[s
         "ok": True,
         "attachments": [item.to_dict() for item in memory.attachments],
     }
+
+
+@router.get("/{session_id}/browser")
+def api_browser_state(session_id: str, refresh: bool = False) -> dict[str, Any]:
+    memory = _load_memory(session_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    state = get_live_browser_state(session_id, memory=memory, force_screenshot=refresh)
+    if state is None:
+        return {"active": False, "session_id": memory.browser_session_id or session_id}
+    return state
+
+
+@router.post("/{session_id}/browser/navigate")
+def api_browser_navigate(session_id: str, body: BrowserNavigateRequest) -> dict[str, Any]:
+    memory = _load_memory(session_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        return user_navigate(session_id, body.url.strip(), memory=memory)
+    except UrlGuardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except BrowserSessionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{session_id}/browser/click")
+def api_browser_click(session_id: str, body: BrowserClickRequest) -> dict[str, Any]:
+    memory = _load_memory(session_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        return user_click(
+            session_id,
+            body.x,
+            body.y,
+            memory=memory,
+            normalized=body.normalized,
+        )
+    except BrowserSessionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{session_id}/browser/type")
+def api_browser_type(session_id: str, body: BrowserTypeRequest) -> dict[str, Any]:
+    memory = _load_memory(session_id)
+    if memory is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="text is required")
+    try:
+        return user_type(
+            session_id,
+            body.text,
+            selector=body.selector,
+            memory=memory,
+            clear=body.clear,
+        )
+    except BrowserSessionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/{session_id}")

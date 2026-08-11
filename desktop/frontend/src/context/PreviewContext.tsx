@@ -13,6 +13,7 @@ import {
   previewUrl,
   previewWorkspaceFile,
 } from "../api/client";
+import { useChatContext } from "./ChatContext";
 
 
 export type PlanNode = {
@@ -25,6 +26,7 @@ export type PlanNode = {
 export type PreviewTarget =
   | { kind: "file"; path: string }
   | { kind: "url"; url: string }
+  | { kind: "browser"; sessionId: string }
   | {
       kind: "plan";
       reasoning?: string;
@@ -32,6 +34,14 @@ export type PreviewTarget =
       planNodes?: PlanNode[];
     }
   | null;
+
+const BROWSER_TOOLS = new Set([
+  "browser_navigate",
+  "browser_screenshot",
+  "browser_extract",
+  "browser_click",
+  "browser_type",
+]);
 
 const FILE_TOOLS = new Set(["write_file", "edit_file", "read_file"]);
 
@@ -50,6 +60,7 @@ type PreviewContextValue = {
   error: string;
   openFile: (path: string) => void;
   openUrl: (url: string) => void;
+  openBrowser: (sessionId?: string) => void;
   openPlan: (payload: {
     reasoning?: string;
     subtasks?: string[];
@@ -57,6 +68,7 @@ type PreviewContextValue = {
   }) => void;
   close: () => void;
   refresh: () => void;
+  browserRefreshKey: number;
   handleAgentEvent: (ev: AgentEvent) => void;
   setPolling: (enabled: boolean) => void;
 };
@@ -64,11 +76,13 @@ type PreviewContextValue = {
 const PreviewContext = createContext<PreviewContextValue | null>(null);
 
 export function PreviewProvider({ children }: { children: ReactNode }) {
+  const { sessionId: chatSessionId } = useChatContext();
   const [target, setTarget] = useState<PreviewTarget>(null);
   const [fileData, setFileData] = useState<FilePreviewData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [browserRefreshKey, setBrowserRefreshKey] = useState(0);
   const [polling, setPolling] = useState(false);
   const targetRef = useRef<PreviewTarget>(null);
 
@@ -136,6 +150,15 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
     setTarget({ kind: "url", url: url.trim() });
   }, []);
 
+  const openBrowser = useCallback(
+    (sessionId?: string) => {
+      const sid = sessionId || chatSessionId;
+      if (!sid) return;
+      setTarget({ kind: "browser", sessionId: sid });
+    },
+    [chatSessionId]
+  );
+
   const openPlan = useCallback(
     (payload: { reasoning?: string; subtasks?: string[]; planNodes?: PlanNode[] }) => {
       setTarget({ kind: "plan", ...payload });
@@ -165,14 +188,29 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (tool === "browser_navigate" && typeof args.url === "string") {
-          openUrl(args.url);
+          openBrowser();
+          return;
+        }
+        if (BROWSER_TOOLS.has(tool)) {
+          openBrowser();
         }
         return;
       }
 
       if (ev.type === "tool_result") {
         const tool = String(meta.tool || "");
-        if (!FILE_TOOLS.has(tool) || meta.success === false) return;
+        if (BROWSER_TOOLS.has(tool) && meta.success !== false) {
+          const current = targetRef.current;
+          if (current?.kind === "browser") {
+            setBrowserRefreshKey((k) => k + 1);
+          } else {
+            openBrowser();
+          }
+        }
+        if (!FILE_TOOLS.has(tool) || meta.success === false) {
+          if (!BROWSER_TOOLS.has(tool)) return;
+          return;
+        }
         const argsPath =
           typeof meta.arguments === "object" &&
           meta.arguments &&
@@ -231,7 +269,7 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [openFile, openUrl, openPlan, refresh]
+    [openFile, openBrowser, openPlan, refresh]
   );
 
   return (
@@ -243,9 +281,11 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
         error,
         openFile,
         openUrl,
+        openBrowser,
         openPlan,
         close,
         refresh,
+        browserRefreshKey,
         handleAgentEvent,
         setPolling,
       }}

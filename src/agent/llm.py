@@ -227,7 +227,7 @@ class LLMClient:
         from agent.media.llm_media import complete_vision
 
         settings = get_settings()
-        vision_model = model or settings.vision_model
+        vision_model = model or settings.effective_vision_model()
         try:
             return complete_vision(
                 model=vision_model,

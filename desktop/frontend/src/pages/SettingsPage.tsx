@@ -88,6 +88,8 @@ export function SettingsPage() {
   const [skillsAutoCreate, setSkillsAutoCreate] = useState(true);
   const [skillsAutoCreateConfirm, setSkillsAutoCreateConfirm] = useState(true);
   const [subagentMaxParallel, setSubagentMaxParallel] = useState(3);
+  const [visionModel, setVisionModel] = useState("");
+  const [effectiveVisionModel, setEffectiveVisionModel] = useState("");
 
   const reload = () =>
     getSettings().then((s) => {
@@ -101,6 +103,8 @@ export function SettingsPage() {
       setSubagentMaxParallel(
         Number(s.subagent_max_parallel) > 0 ? Number(s.subagent_max_parallel) : 3
       );
+      setVisionModel(String(s.vision_model || ""));
+      setEffectiveVisionModel(String(s.effective_vision_model || s.default_model || ""));
     });
 
   useEffect(() => {
@@ -118,6 +122,7 @@ export function SettingsPage() {
     body.skills_auto_create = skillsAutoCreate;
     body.skills_auto_create_confirm = skillsAutoCreateConfirm;
     body.subagent_max_parallel = subagentMaxParallel;
+    body.vision_model = visionModel.trim();
     body.custom_models = customModels.map((item) => ({
       model: item.model.trim(),
       label: item.label.trim(),
@@ -293,6 +298,20 @@ export function SettingsPage() {
             />
           </label>
         </div>
+
+        <label className="block text-sm">
+          视觉模型（analyze_image）
+          <span className="text-muted text-xs ml-2">
+            留空则使用默认对话模型
+            {effectiveVisionModel ? `（当前生效：${effectiveVisionModel}）` : ""}
+          </span>
+          <input
+            className="input mt-1 font-mono text-sm"
+            placeholder="如 deepseek/deepseek-chat 或 openai/gpt-4o"
+            value={visionModel}
+            onChange={(e) => setVisionModel(e.target.value)}
+          />
+        </label>
 
         <div className="space-y-3">
           <div>
