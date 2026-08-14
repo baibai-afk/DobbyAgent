@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from agent.tui.app import AgentTuiApp
-from agent.tui.screens import PromptProfileSelectScreen
+from agent.cli.tui.app import AgentTuiApp
+from agent.cli.tui.screens import PromptProfileSelectScreen
 
 
 class TestTuiPromptProfile(unittest.TestCase):
@@ -25,7 +25,7 @@ class TestTuiPromptProfile(unittest.TestCase):
         app._update_meta_line = MagicMock()
         app.notify = MagicMock()
 
-        with patch("agent.tui.app.save_session") as save_session:
+        with patch("agent.cli.tui.app.save_session") as save_session:
             with patch("agent.loop._refresh_system_prompt") as refresh:
                 with patch("agent.loop._latest_user_goal", return_value="user goal"):
                     app._apply_prompt_profile("analyst")

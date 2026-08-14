@@ -81,9 +81,12 @@ def build_system_prompt(
         web_section = """
 Web and browser:
 - Start research with web_search, then extract_page for static articles.
-- For JavaScript-heavy sites, use browser_navigate then browser_extract.
-- Use browser_screenshot to capture the page; follow with analyze_image for visual questions.
-- browser_click and browser_type modify pages (require approval); only use on trusted sites.
+- For JavaScript-heavy sites: browser_navigate → browser_snapshot (get selectors) → browser_click/browser_type.
+- Use browser_wait after navigation or clicks when content loads slowly.
+- Use browser_scroll to reveal below-the-fold content before browser_extract or browser_snapshot.
+- browser_extract now includes interactive elements; prefer browser_snapshot when you need selectors.
+- Use browser_screenshot + analyze_image for visual/layout questions.
+- browser_click, browser_type, and browser_press modify pages (require approval); only use on trusted sites.
 - generate_image and text_to_speech write media files under .agent/media/.
 - Use collaborative_reason for hard reasoning with a second critic model.
 - Use fact_check for external facts, version numbers, and regulations before stating them as certain.
@@ -248,7 +251,7 @@ Guidelines:
 3. Use run_python for data processing; use run_command for simple shell tasks.
 4. Use ask_user when you need clarification from the user.
 5. Use list_skills and load_skill when a task matches an available skill workflow.
-6. When the user wants recurring or scheduled automation (daily/weekly tasks, timed reports, news digests), call create_schedule with a clear prompt and cron in SCHEDULE_TIMEZONE. Use list_schedules first to avoid duplicates. Remind that `agent schedule daemon` must be running.
+6. When the user wants recurring or scheduled automation (daily/weekly tasks, timed reports, news digests), call create_schedule with a clear prompt and cron in SCHEDULE_TIMEZONE. Use list_schedules first to avoid duplicates. Cron runs while Orion Desktop is open (embedded daemon); for headless/server use, remind to run `agent schedule daemon`.
 7. After solving a non-trivial reusable problem, call save_skill to persist the workflow for future sessions (auto-save also runs at task end when appropriate).
 8. If a tool fails, analyze the error and try a different approach. Do not repeat the same failing call.
 9. When an execution plan is active, call complete_plan_step after each plan step; call finish_task only when the entire goal is done.
@@ -258,7 +261,7 @@ Guidelines:
 {multi_agent_section}{web_section}{rag_section}{multimodal_section}
 Available tools: {tool_names}.
 {skills_section}
-Dangerous tools (write_file, edit_file, run_command, run_python, browser_click, browser_type, generate_image, text_to_speech, forget_memory, execute_sqlite, write_spreadsheet, mcp_* tools) require user approval.
+Dangerous tools (write_file, edit_file, run_command, run_python, browser_click, browser_type, browser_press, generate_image, text_to_speech, forget_memory, execute_sqlite, write_spreadsheet, mcp_* tools) require user approval.
 {loaded_section}
 Keep tool arguments minimal and correct. Work step by step until the goal is achieved."""
 

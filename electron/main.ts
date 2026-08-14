@@ -12,12 +12,8 @@ const VITE_DEV_URL = process.env.VITE_DEV_URL || "http://localhost:5173";
 let mainWindow: BrowserWindow | null = null;
 let apiProcess: ChildProcess | null = null;
 
-function desktopRoot(): string {
-  return path.resolve(__dirname, "..");
-}
-
 function repoRoot(): string {
-  return path.resolve(desktopRoot(), "..");
+  return path.resolve(__dirname, "../..");
 }
 
 function isDevMode(): boolean {
@@ -76,7 +72,7 @@ function waitForHealth(timeoutMs = 30000): Promise<void> {
 }
 
 function productionIndexPath(): string {
-  return path.join(desktopRoot(), "frontend", "dist", "index.html");
+  return path.join(repoRoot(), "frontend", "dist", "index.html");
 }
 
 async function loadMainWindowContent(win: BrowserWindow): Promise<void> {
@@ -91,7 +87,7 @@ async function loadMainWindowContent(win: BrowserWindow): Promise<void> {
   const indexPath = productionIndexPath();
   if (!fs.existsSync(indexPath)) {
     throw new Error(
-      `Missing UI build at ${indexPath}. Run "npm run build:ui" from the desktop folder.`
+      `Missing UI build at ${indexPath}. Run "npm run build:ui" from the repository root.`
     );
   }
   await win.loadFile(indexPath);
@@ -103,7 +99,7 @@ async function createWindow(): Promise<void> {
     await waitForHealth();
   }
 
-  const iconPath = path.join(desktopRoot(), "frontend", "public", "favicon.ico");
+  const iconPath = path.join(repoRoot(), "frontend", "public", "favicon.ico");
   const windowIcon = fs.existsSync(iconPath) ? iconPath : undefined;
 
   mainWindow = new BrowserWindow({
@@ -141,7 +137,7 @@ async function createWindow(): Promise<void> {
       `data:text/html;charset=utf-8,${encodeURIComponent(
         `<body style="font-family:system-ui;padding:24px;line-height:1.5">` +
           `<h2>Orion Agent failed to start</h2><pre>${message}</pre>` +
-          `<p>Dev: run <code>npm run dev</code> from the desktop folder.</p></body>`
+          `<p>Dev: run <code>npm run dev</code> from the repository root.</p></body>`
       )}`
     );
     mainWindow.show();

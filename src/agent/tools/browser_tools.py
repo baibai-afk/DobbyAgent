@@ -62,11 +62,22 @@ class BrowserNavigateTool(Tool):
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "URL to open"},
+                "wait_until": {
+                    "type": "string",
+                    "enum": ["domcontentloaded", "load", "networkidle"],
+                    "description": "Navigation wait strategy (default domcontentloaded, then settle)",
+                },
             },
             "required": ["url"],
         }
 
-    def run(self, url: str, memory: TaskMemory | None = None, **_: Any) -> ToolResult:
+    def run(
+        self,
+        url: str,
+        wait_until: str = "domcontentloaded",
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
         settings = get_settings()
         if not settings.browser_enabled:
             return ToolResult(success=False, output="Browser tools are disabled.")
@@ -74,10 +85,11 @@ class BrowserNavigateTool(Tool):
             validate_http_url(url)
         except UrlGuardError as exc:
             return ToolResult(success=False, output=str(exc))
+        strategy = wait_until if wait_until in {"domcontentloaded", "load", "networkidle"} else "domcontentloaded"
 
         def build_output() -> str:
             session, session_id = resolve_session(memory)
-            message = actions.navigate(session, url)
+            message = actions.navigate(session, url, wait_until=strategy)  # type: ignore[arg-type]
             return f"{message}\nSession: {session_id}"
 
         return _browser_tool_call(build_output)
@@ -124,7 +136,10 @@ class BrowserScreenshotTool(Tool):
 
 class BrowserExtractTool(Tool):
     name = "browser_extract"
-    description = "Extract visible text from the current browser page."
+    description = (
+        "Extract visible text and interactive elements (links, buttons, inputs) "
+        "from the current browser page."
+    )
 
     def parameters_schema(self) -> dict[str, Any]:
         return {"type": "object", "properties": {}}
@@ -138,6 +153,174 @@ class BrowserExtractTool(Tool):
             session, session_id = resolve_session(memory)
             text = actions.extract_text(session, max_chars=settings.web_extract_max_chars)
             return f"Session: {session_id}\n\n{text}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserSnapshotTool(Tool):
+    name = "browser_snapshot"
+    description = (
+        "List clickable links, buttons, and form fields on the current page with CSS selectors."
+    )
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "max_items": {
+                    "type": "integer",
+                    "description": "Maximum elements to return (default 40)",
+                },
+            },
+        }
+
+    def run(self, max_items: int = 40, memory: TaskMemory | None = None, **_: Any) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+        limit = max(5, min(max_items, 80))
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            snapshot = actions.page_snapshot(session, max_items=limit)
+            return f"Session: {session_id}\n\n{snapshot}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserWaitTool(Tool):
+    name = "browser_wait"
+    description = "Wait for a selector, visible text, or network idle before the next browser action."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "CSS selector to wait for"},
+                "text": {"type": "string", "description": "Visible text to wait for"},
+                "state": {
+                    "type": "string",
+                    "enum": ["visible", "hidden", "attached", "detached"],
+                    "description": "Selector state (default visible)",
+                },
+                "timeout_ms": {"type": "integer", "description": "Optional timeout in ms"},
+            },
+        }
+
+    def run(
+        self,
+        selector: str | None = None,
+        text: str | None = None,
+        state: str = "visible",
+        timeout_ms: int | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+        if not selector and not text:
+            pass  # network idle
+        wait_state = state if state in {"visible", "hidden", "attached", "detached"} else "visible"
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.wait_for(
+                session,
+                selector=selector,
+                text=text,
+                state=wait_state,  # type: ignore[arg-type]
+                timeout_ms=timeout_ms,
+            )
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserScrollTool(Tool):
+    name = "browser_scroll"
+    description = "Scroll the page or a scrollable element to reveal more content."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "direction": {
+                    "type": "string",
+                    "enum": ["down", "up", "top", "bottom"],
+                    "description": "Scroll direction (default down)",
+                },
+                "amount": {
+                    "type": "integer",
+                    "description": "Pixels to scroll for up/down (default 700)",
+                },
+                "selector": {
+                    "type": "string",
+                    "description": "Optional scrollable element CSS selector",
+                },
+            },
+        }
+
+    def run(
+        self,
+        direction: str = "down",
+        amount: int = 700,
+        selector: str | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+        scroll_dir = direction if direction in {"down", "up", "top", "bottom"} else "down"
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.scroll(
+                session,
+                scroll_dir,  # type: ignore[arg-type]
+                amount=max(100, min(amount, 5000)),
+                selector=selector,
+            )
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserPressTool(Tool):
+    name = "browser_press"
+    description = "Press a keyboard key in the page (Enter, Tab, Escape, ArrowDown, etc.)."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Key name, e.g. Enter, Tab, Escape"},
+                "selector": {
+                    "type": "string",
+                    "description": "Optional element to focus before pressing the key",
+                },
+            },
+            "required": ["key"],
+        }
+
+    def run(
+        self,
+        key: str,
+        selector: str | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+        if not key.strip():
+            return ToolResult(success=False, output="key is required")
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.press_key(session, key.strip(), selector=selector)
+            return f"{message}\nSession: {session_id}"
 
         return _browser_tool_call(build_output)
 
@@ -182,6 +365,10 @@ class BrowserTypeTool(Tool):
                     "type": "boolean",
                     "description": "Clear field before typing (default true)",
                 },
+                "submit": {
+                    "type": "boolean",
+                    "description": "Press Enter after typing (default false)",
+                },
             },
             "required": ["selector", "text"],
         }
@@ -191,6 +378,7 @@ class BrowserTypeTool(Tool):
         selector: str,
         text: str,
         clear: bool = True,
+        submit: bool = False,
         memory: TaskMemory | None = None,
         **_: Any,
     ) -> ToolResult:
@@ -200,7 +388,7 @@ class BrowserTypeTool(Tool):
 
         def build_output() -> str:
             session, session_id = resolve_session(memory)
-            message = actions.type_text(session, selector, text, clear=clear)
+            message = actions.type_text(session, selector, text, clear=clear, submit=submit)
             return f"{message}\nSession: {session_id}"
 
         return _browser_tool_call(build_output)

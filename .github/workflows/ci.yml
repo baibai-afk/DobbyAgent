@@ -27,13 +27,13 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          chmod +x scripts/setup.sh
-          SETUP_EXTRAS=web,dashboard bash scripts/setup.sh
+          chmod +x cli/setup.sh
+          SETUP_EXTRAS=web,dashboard bash cli/setup.sh
 
       - name: Install dependencies (Windows)
         if: runner.os == 'Windows'
         shell: cmd
-        run: setup.bat /ci dashboard
+        run: cli\setup.bat /ci dashboard
 
       - name: Agent CLI smoke
         shell: bash

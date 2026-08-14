@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from agent.config import reset_settings
 from agent.schedule.models import ScheduledJob
-from agent.tui.schedule_ui import create_job_from_form, format_schedule_row
+from agent.cli.tui.schedule_ui import create_job_from_form, format_schedule_row
 
 
 class TestScheduleUi(unittest.TestCase):
@@ -32,7 +32,7 @@ class TestScheduleUi(unittest.TestCase):
         self.assertIn("[on]", row)
 
     def test_create_job_from_form_with_template(self) -> None:
-        with patch("agent.tui.schedule_ui.get_settings") as mock_settings:
+        with patch("agent.cli.tui.schedule_ui.get_settings") as mock_settings:
             mock_settings.return_value.schedule_enabled = True
             mock_settings.return_value.resolve_workspace.return_value = self.root.resolve()
             with patch("agent.schedule.store.get_settings", mock_settings):
@@ -47,7 +47,7 @@ class TestScheduleUi(unittest.TestCase):
         self.assertTrue((self.root / ".agent" / "schedules" / "jobs.json").exists())
 
     def test_create_job_requires_cron_or_template(self) -> None:
-        with patch("agent.tui.schedule_ui.get_settings") as mock_settings:
+        with patch("agent.cli.tui.schedule_ui.get_settings") as mock_settings:
             mock_settings.return_value.schedule_enabled = True
             job, error = create_job_from_form(name="Test", prompt="Do something")
         self.assertIsNone(job)

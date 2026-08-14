@@ -19,6 +19,7 @@ class TestScheduleTools(unittest.TestCase):
 
         self.settings = type("S", (), {})()
         self.settings.schedule_enabled = True
+        self.settings.schedule_embed_in_desktop = True
         self.settings.schedule_timezone = "Asia/Shanghai"
         self.settings.resolve_workspace = lambda: self.workspace
 

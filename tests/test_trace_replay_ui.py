@@ -1,6 +1,6 @@
 import unittest
 
-from agent.tui.trace_replay_ui import format_trace_step
+from agent.cli.tui.trace_replay_ui import format_trace_step
 
 
 class TestTraceReplayUi(unittest.TestCase):

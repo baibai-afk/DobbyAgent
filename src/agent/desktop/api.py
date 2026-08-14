@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -23,11 +25,25 @@ from agent.desktop.routes_sessions import router as sessions_router
 from agent.desktop.routes_settings import router as settings_router
 from agent.desktop.routes_skills import router as skills_router
 from agent.desktop.routes_workspace import router as workspace_router
+from agent.desktop.schedule_daemon import (
+    schedule_daemon_status,
+    start_embedded_schedule_daemon,
+    stop_embedded_schedule_daemon,
+)
 from agent.desktop.schemas import ChatCancelRequest, ChatResumeRequest, ChatStreamRequest
 
 
+@asynccontextmanager
+async def _desktop_lifespan(_app: FastAPI):
+    start_embedded_schedule_daemon()
+    try:
+        yield
+    finally:
+        stop_embedded_schedule_daemon()
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title=f"{APP_NAME} Desktop", version="1.0.0")
+    app = FastAPI(title=f"{APP_NAME} Desktop", version="1.0.0", lifespan=_desktop_lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -39,7 +55,11 @@ def create_app() -> FastAPI:
 
     @app.api_route("/api/health", methods=["GET", "HEAD"])
     def health() -> dict[str, str]:
-        return {"status": "ok", "app": APP_NAME}
+        return {
+            "status": "ok",
+            "app": APP_NAME,
+            "schedule_daemon": schedule_daemon_status(),
+        }
 
     @app.post("/api/chat/stream")
     async def chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:

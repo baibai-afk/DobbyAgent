@@ -16,21 +16,21 @@
 **Windows（一键配置）：**
 
 ```bat
-setup.bat
+cli/setup.bat
 ```
 
-会自动：创建 `.venv`、安装依赖（含 web 扩展）、从 `.env.example` 生成 `.env`、设置 `WORKSPACE_ROOT`、安装 Playwright Chromium。完成后编辑 `.env` 填入 API Key，再运行 `start.bat` 或 `agent chat`。
+会自动：创建 `.venv`、安装依赖（含 web 扩展）、从 `.env.example` 生成 `.env`、设置 `WORKSPACE_ROOT`、安装 Playwright Chromium。完成后编辑 `.env` 填入 API Key，再运行 `start.bat`（Desktop）或 `cli/chat.bat` / `agent chat`（TUI）。
 
 **Setup 选项：**
 
 ```bat
-setup.bat /ci                    REM 非交互，跳过 pause 与 Playwright（CI/自动化）
-setup.bat /nopause               REM 装完不等待按键
-setup.bat kb dashboard           REM 额外安装 KB + Dashboard 依赖
-setup.bat /skip-playwright       REM 不下载 Chromium
+cli/setup.bat /ci                    REM 非交互，跳过 pause 与 Playwright（CI/自动化）
+cli/setup.bat /nopause               REM 装完不等待按键
+cli/setup.bat kb dashboard           REM 额外安装 KB + Dashboard 依赖
+cli/setup.bat /skip-playwright       REM 不下载 Chromium
 ```
 
-Linux/macOS：`bash scripts/setup.sh`（默认 `[web,dashboard]`，无 Playwright 浏览器）。
+Linux/macOS：`bash cli/setup.sh`（默认 `[web,dashboard]`，无 Playwright 浏览器）。
 
 **手动安装：**
 
@@ -101,12 +101,13 @@ agent run "统计 src 目录行数" --model gpt-4o-mini
 
 ### 4. Desktop 桌面应用
 
-WorkBuddy 风格 Electron 桌面 UI（左侧功能导航 + 流式对话），详见 [`desktop/README.md`](desktop/README.md)：
+WorkBuddy 风格 Electron 桌面 UI（左侧功能导航 + 流式对话），详见 [`DESKTOP.md`](DESKTOP.md)：
 
 ```bash
 pip install -e ".[desktop]"
-cd desktop && npm install && cd frontend && npm install && cd ../..
-cd desktop && npm run dev
+npm install
+npm install --prefix frontend
+npm run dev
 ```
 
 仅启动 Desktop API：`agent desktop serve`（默认 `http://127.0.0.1:8770`）
@@ -631,7 +632,7 @@ agent schedule daemon
 Windows 一键安装服务（需 [NSSM](https://nssm.cc/download) 在 PATH 中）：
 
 ```bat
-install-daemon.bat
+cli/install-daemon.bat
 ```
 
 守护进程使用 `SCHEDULE_TIMEZONE`（默认 `Asia/Shanghai`）解析所有 cron 表达式。修改 `.agent/schedules/jobs.json` 后，daemon 会自动热加载，无需重启。
@@ -1384,11 +1385,11 @@ Trace 文件位于 `.agent/runs/<run_id>/`。Template packs 放在 `.agent/templ
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `CODER_CLI_ENABLED` | `true` | `spawn_subagent(role=coder)` 优先走外部 CLI |
-| `CODER_CLI_BINARY` | `opencode` | CLI 可执行文件名（setup.bat 通过 npm 安装） |
+| `CODER_CLI_BINARY` | `opencode` | CLI 可执行文件名（`cli/setup.bat` 通过 npm 安装） |
 | `CODER_CLI_MODEL` | — | 传给 CLI 的模型；空则用 `DEFAULT_MODEL` |
 | `CODER_CLI_TIMEOUT` | `600` | 单次运行超时（秒） |
 
-`setup.bat` 会安装 `opencode-ai` 并同步 Orion API Key 到 Coder CLI 凭证文件。自检：`agent coder check`。
+`cli/setup.bat` 会安装 `opencode-ai` 并同步 Orion API Key 到 Coder CLI 凭证文件。自检：`agent coder check`。
 
 ### 定时任务 (Schedule)
 

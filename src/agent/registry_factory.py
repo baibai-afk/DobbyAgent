@@ -16,8 +16,12 @@ from agent.tools.browser_tools import (
     BrowserCloseTool,
     BrowserExtractTool,
     BrowserNavigateTool,
+    BrowserPressTool,
     BrowserScreenshotTool,
+    BrowserScrollTool,
+    BrowserSnapshotTool,
     BrowserTypeTool,
+    BrowserWaitTool,
 )
 from agent.tools.collaborative_reason import CollaborativeReasonTool
 from agent.tools.edit import EditFileTool
@@ -63,8 +67,12 @@ _WEB_TOOL_CLASSES: list[type[Tool]] = [
     BrowserNavigateTool,
     BrowserScreenshotTool,
     BrowserExtractTool,
+    BrowserSnapshotTool,
+    BrowserWaitTool,
+    BrowserScrollTool,
     BrowserClickTool,
     BrowserTypeTool,
+    BrowserPressTool,
     BrowserCloseTool,
     AnalyzeImageTool,
     GenerateImageTool,

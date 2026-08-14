@@ -24,8 +24,7 @@ if "%MSG%"=="" (
 
 REM --- 暂存变更，排除个人/本地痕迹 ---
 "%GIT%" add -A
-"%GIT%" reset -- desktop/frontend/tsconfig.tsbuildinfo 2>nul
-"%GIT%" reset -- desktop/reference_video.png 2>nul
+"%GIT%" reset -- frontend/tsconfig.tsbuildinfo 2>nul
 "%GIT%" reset -- .commitmsg.tmp 2>nul
 "%GIT%" reset -- .env 2>nul
 "%GIT%" reset -- .agent 2>nul

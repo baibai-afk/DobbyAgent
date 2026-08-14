@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from agent.config import reset_settings
-from agent.tui.plugins_ui import format_plugin_row, install_plugin_source, toggle_plugin
+from agent.cli.tui.plugins_ui import format_plugin_row, install_plugin_source, toggle_plugin
 
 
 class TestTuiPlugins(unittest.TestCase):
@@ -22,7 +22,7 @@ class TestTuiPlugins(unittest.TestCase):
 
     @patch("agent.registry_factory.invalidate_registry_cache")
     @patch("agent.plugins.registry.apply_enabled_plugins")
-    @patch("agent.tui.plugins_ui.enable_plugin")
+    @patch("agent.cli.tui.plugins_ui.enable_plugin")
     def test_toggle_enable(self, mock_enable, _apply, _invalidate) -> None:
         error = toggle_plugin("sample", enabled=True)
         self.assertIsNone(error)

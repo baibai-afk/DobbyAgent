@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent.config import reset_settings
-from agent.tui.kb_ui import format_doc_row, parse_kb_paths, upload_from_paths
+from agent.cli.tui.kb_ui import format_doc_row, parse_kb_paths, upload_from_paths
 
 
 class TestKbUi(unittest.TestCase):
@@ -27,7 +27,7 @@ class TestKbUi(unittest.TestCase):
             workspace = Path(tmp)
             src = workspace / "doc.txt"
             src.write_text("kb upload test fox", encoding="utf-8")
-            with patch("agent.tui.kb_ui.get_settings") as mock_settings:
+            with patch("agent.cli.tui.kb_ui.get_settings") as mock_settings:
                 mock_settings.return_value.resolve_workspace.return_value = workspace
                 mock_settings.return_value.kb_default_collection = "default"
                 with patch("agent.kb.store.get_settings", mock_settings):

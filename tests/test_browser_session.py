@@ -100,10 +100,16 @@ class TestBrowserActions(unittest.TestCase):
         session.page.screenshot.assert_called_once()
         self.assertFalse(session.page.screenshot.call_args.kwargs.get("full_page"))
 
-    def test_click_uses_page_default_timeout(self) -> None:
+    def test_click_uses_locator_wait_and_click(self) -> None:
         session = MagicMock()
-        click(session, "#btn")
-        session.page.click.assert_called_once_with("#btn")
+        locator = MagicMock()
+        session.page.locator.return_value.first = locator
+        with patch("agent.browser.actions.get_settings") as mock_settings:
+            mock_settings.return_value.browser_timeout_ms = 30_000
+            click(session, "#btn")
+        session.page.locator.assert_called_once_with("#btn")
+        locator.wait_for.assert_called_once()
+        locator.click.assert_called_once()
 
 
 if __name__ == "__main__":

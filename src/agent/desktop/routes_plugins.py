@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from agent.desktop.schemas import PluginInstallRequest, PluginToggleRequest
-from agent.tui.plugins_ui import install_plugin_source, load_plugin_rows, toggle_plugin
+from agent.cli.tui.plugins_ui import install_plugin_source, load_plugin_rows, toggle_plugin
 
 router = APIRouter(prefix="/api/plugins", tags=["plugins"])
 

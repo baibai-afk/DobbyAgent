@@ -13,13 +13,12 @@ From repository root:
 
 ```bash
 pip install -e ".[desktop]"
-cd desktop
 npm install
-cd frontend && npm install && cd ..
+npm install --prefix frontend
 npm run dev
 ```
 
-Or on Windows, double-click **`start.bat`** in the `desktop/` folder (auto-installs deps if missing).
+Or on Windows, double-click **`start.bat`** in the repository root (auto-installs deps if missing).
 
 This starts:
 
@@ -37,7 +36,6 @@ agent desktop url
 ## Production build
 
 ```bash
-cd desktop
 npm run build
 npm run dist
 ```
@@ -69,3 +67,11 @@ DESKTOP_ENABLED=true
 DESKTOP_API_HOST=127.0.0.1
 DESKTOP_API_PORT=8770
 ```
+
+## CLI (terminal)
+
+Terminal chat and setup scripts live under [`cli/`](cli/):
+
+- `cli/setup.bat` — Windows environment setup
+- `cli/chat.bat` — launch TUI chat
+- `cli/install-daemon.bat` — schedule daemon as Windows service

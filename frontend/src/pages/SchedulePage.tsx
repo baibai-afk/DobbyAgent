@@ -71,6 +71,9 @@ export function SchedulePage() {
 
   return (
     <Page title="调度">
+      <p className="text-sm text-muted mb-4">
+        定时任务会在 Desktop 运行期间自动执行，无需单独启动 <code>agent schedule daemon</code>。
+      </p>
       <div className="card mb-6 p-4 space-y-4">
         <label className="block text-sm">
           <span className="text-muted block mb-1">任务</span>

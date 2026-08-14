@@ -1,12 +1,12 @@
 import unittest
 from unittest.mock import MagicMock, PropertyMock, patch
 
-from agent.tui.screens import ConversationPickerScreen, DeleteConfirmScreen
+from agent.cli.tui.screens import ConversationPickerScreen, DeleteConfirmScreen
 
 
 class TestTuiDeleteFlow(unittest.TestCase):
     @patch.object(ConversationPickerScreen, "_reload_sessions")
-    @patch("agent.tui.screens.delete_session")
+    @patch("agent.cli.tui.screens.delete_session")
     def test_delete_current_session_stays_on_picker(
         self, mock_delete, mock_reload
     ) -> None:
@@ -37,7 +37,7 @@ class TestTuiDeleteFlow(unittest.TestCase):
         mock_reload.assert_called_once()
 
     @patch.object(ConversationPickerScreen, "_reload_sessions")
-    @patch("agent.tui.screens.delete_session")
+    @patch("agent.cli.tui.screens.delete_session")
     def test_delete_other_session_stays_on_picker(
         self, mock_delete, mock_reload
     ) -> None:

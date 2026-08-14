@@ -2,7 +2,7 @@
 setlocal EnableExtensions EnableDelayedExpansion
 
 REM Orion Agent — install schedule daemon as Windows service (NSSM)
-cd /d "%~dp0"
+cd /d "%~dp0\.."
 
 echo.
 echo ========================================
@@ -11,7 +11,7 @@ echo ========================================
 echo.
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [ERROR] Virtual environment not found. Run setup.bat first.
+    echo [ERROR] Virtual environment not found. Run cli\setup.bat first.
     pause
     exit /b 1
 )
@@ -43,7 +43,7 @@ set "LOG_ERR=%ROOT%\.agent\logs\schedule-stderr.log"
 set "SRC=%ROOT%\src"
 
 if not exist "%AGENT%" (
-    echo [ERROR] agent.exe not found. Run setup.bat or: pip install -e .
+    echo [ERROR] agent.exe not found. Run cli\setup.bat or: pip install -e .
     pause
     exit /b 1
 )

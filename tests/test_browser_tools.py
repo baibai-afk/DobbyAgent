@@ -28,7 +28,7 @@ class TestBrowserTools(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertIn("sess-1", result.output)
-        mock_navigate.assert_called_once_with(session, "https://example.com")
+        mock_navigate.assert_called_once_with(session, "https://example.com", wait_until="domcontentloaded")
 
     @patch("agent.tools.browser_tools.actions.screenshot")
     @patch("agent.tools.browser_tools.resolve_session")

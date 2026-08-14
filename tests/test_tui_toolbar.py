@@ -1,6 +1,6 @@
 import unittest
 
-from agent.tui.screens import parse_attach_paths
+from agent.cli.tui.screens import parse_attach_paths
 
 
 class TestTuiToolbar(unittest.TestCase):

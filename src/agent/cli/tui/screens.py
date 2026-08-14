@@ -762,7 +762,7 @@ class ScheduleMenuScreen(ModalScreen[ScheduleMenuResult | None]):
 
     def _reload_jobs(self) -> None:
         from agent.schedule.store import load_jobs
-        from agent.tui.schedule_ui import schedule_table_row
+        from agent.cli.tui.schedule_ui import schedule_table_row
 
         self._jobs = load_jobs()
         table = self.query_one("#schedule-table", DataTable)
@@ -786,7 +786,7 @@ class ScheduleMenuScreen(ModalScreen[ScheduleMenuResult | None]):
 
     @on(Button.Pressed, "#btn-schedule-create")
     def on_schedule_create(self) -> None:
-        from agent.tui.schedule_ui import create_job_from_form
+        from agent.cli.tui.schedule_ui import create_job_from_form
 
         job, error = create_job_from_form(
             name=self.query_one("#schedule-name", Input).value,
@@ -1012,7 +1012,7 @@ class KbMenuScreen(ModalScreen[KbMenuResult | None]):
         return value or None
 
     def _reload_docs(self) -> None:
-        from agent.tui.kb_ui import format_doc_row, load_document_rows
+        from agent.cli.tui.kb_ui import format_doc_row, load_document_rows
 
         self._docs = load_document_rows(self._filter_collection())
         option_list = self.query_one("#kb-list", OptionList)
@@ -1036,7 +1036,7 @@ class KbMenuScreen(ModalScreen[KbMenuResult | None]):
 
     @on(Button.Pressed, "#btn-kb-upload")
     def on_kb_upload(self) -> None:
-        from agent.tui.kb_ui import parse_kb_paths, upload_from_paths
+        from agent.cli.tui.kb_ui import parse_kb_paths, upload_from_paths
 
         paths = parse_kb_paths(self.query_one("#kb-upload-paths", Input).value)
         collection = self.query_one("#kb-collection", Input).value
@@ -1050,7 +1050,7 @@ class KbMenuScreen(ModalScreen[KbMenuResult | None]):
 
     @on(Button.Pressed, "#btn-kb-sync")
     def on_kb_sync(self) -> None:
-        from agent.tui.kb_ui import run_kb_sync
+        from agent.cli.tui.kb_ui import run_kb_sync
 
         stats = run_kb_sync(self._filter_collection())
         self.notify(
@@ -1061,7 +1061,7 @@ class KbMenuScreen(ModalScreen[KbMenuResult | None]):
 
     @on(Button.Pressed, "#btn-kb-remove")
     def on_kb_remove(self) -> None:
-        from agent.tui.kb_ui import remove_document
+        from agent.cli.tui.kb_ui import remove_document
 
         path = self._selected_doc_path()
         if not path:
@@ -1190,7 +1190,7 @@ class SkillMenuScreen(ModalScreen[SkillMenuResult | None]):
         self.query_one("#skills-list", OptionList).focus()
 
     def _reload_skills(self) -> None:
-        from agent.tui.skills_ui import format_skill_row, load_skill_rows
+        from agent.cli.tui.skills_ui import format_skill_row, load_skill_rows
 
         self._rows = load_skill_rows()
         option_list = self.query_one("#skills-list", OptionList)
@@ -1226,7 +1226,7 @@ class SkillMenuScreen(ModalScreen[SkillMenuResult | None]):
 
     @on(Button.Pressed, "#btn-skills-init")
     def on_skills_init(self) -> None:
-        from agent.tui.skills_ui import init_skill
+        from agent.cli.tui.skills_ui import init_skill
 
         path, error = init_skill(
             self.query_one("#skills-name", Input).value,
@@ -1320,7 +1320,7 @@ class PluginsMenuScreen(ModalScreen[PluginsMenuResult | None]):
         self.query_one("#plugins-list", OptionList).focus()
 
     def _reload_plugins(self) -> None:
-        from agent.tui.plugins_ui import format_plugin_row, load_plugin_rows
+        from agent.cli.tui.plugins_ui import format_plugin_row, load_plugin_rows
 
         self._rows = load_plugin_rows()
         option_list = self.query_one("#plugins-list", OptionList)
@@ -1345,7 +1345,7 @@ class PluginsMenuScreen(ModalScreen[PluginsMenuResult | None]):
 
     @on(Button.Pressed, "#btn-plugins-install")
     def on_plugins_install(self) -> None:
-        from agent.tui.plugins_ui import install_plugin_source
+        from agent.cli.tui.plugins_ui import install_plugin_source
 
         name, error = install_plugin_source(self.query_one("#plugins-install", Input).value)
         if error:
@@ -1364,7 +1364,7 @@ class PluginsMenuScreen(ModalScreen[PluginsMenuResult | None]):
         self._toggle_plugin(False)
 
     def _toggle_plugin(self, enabled: bool) -> None:
-        from agent.tui.plugins_ui import toggle_plugin
+        from agent.cli.tui.plugins_ui import toggle_plugin
 
         name = self._selected_name()
         if not name:

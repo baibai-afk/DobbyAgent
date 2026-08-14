@@ -12,7 +12,7 @@ from agent.skills.init import init_skill
 from agent.skills.loader import load_skill_file, _parse_frontmatter
 from agent.skills.registry import get_skill_registry
 from agent.skills.writer import SkillWriteError, validate_skill_name, write_skill
-from agent.tui.skills_ui import load_skill_rows
+from agent.cli.tui.skills_ui import load_skill_rows
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
 

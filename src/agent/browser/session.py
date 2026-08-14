@@ -108,7 +108,15 @@ class BrowserSessionManager:
     def _create_session(self, session_id: str | None) -> BrowserSession:
         settings = get_settings()
         browser = self._ensure_browser()
-        context = browser.new_context()
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 720},
+            locale="zh-CN",
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/122.0.0.0 Safari/537.36"
+            ),
+        )
         _configure_context(context)
         page = context.new_page()
         page.set_default_timeout(settings.browser_timeout_ms)

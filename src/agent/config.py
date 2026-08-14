@@ -112,6 +112,7 @@ class Settings(BaseSettings):
     coder_cli_extra_args: str = ""
 
     schedule_enabled: bool = True
+    schedule_embed_in_desktop: bool = True
     schedule_auto_approve: bool = True
     schedule_default_model: str | None = None
     schedule_max_job_runtime: int = 600
@@ -338,6 +339,7 @@ class Settings(BaseSettings):
             "coder_cli_enabled": self.coder_cli_enabled,
             "coder_cli_binary": self.coder_cli_binary,
             "schedule_enabled": self.schedule_enabled,
+            "schedule_embed_in_desktop": self.schedule_embed_in_desktop,
             "schedule_auto_approve": self.schedule_auto_approve,
             "schedule_max_job_runtime": self.schedule_max_job_runtime,
             "schedule_timezone": self.schedule_timezone,

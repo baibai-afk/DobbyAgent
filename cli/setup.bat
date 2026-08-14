@@ -6,7 +6,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 REM Orion Agent — one-click environment setup (Windows)
 
-cd /d "%~dp0"
+cd /d "%~dp0\.."
 
 
 
@@ -249,11 +249,11 @@ if "%SKIP_CONFIGURE%"=="0" (
 
     if "%CONFIGURE_NONINTERACTIVE%"=="1" (
 
-        python "%~dp0scripts\configure_env.py" --non-interactive
+        python "%~dp0..\scripts\configure_env.py" --non-interactive
 
     ) else (
 
-        python "%~dp0scripts\configure_env.py"
+        python "%~dp0..\scripts\configure_env.py"
 
     )
 
@@ -375,7 +375,9 @@ if "%ENV_NEW%"=="1" (
 
 echo Quick start:
 
-echo   start.bat          interactive chat (TUI^)
+echo   start.bat          Desktop app (Electron^)
+
+echo   cli\chat.bat       interactive chat (TUI^)
 
 echo   agent chat         same
 

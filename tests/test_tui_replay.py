@@ -1,7 +1,7 @@
 import unittest
 
 from agent.memory import AgentEvent, TaskMemory
-from agent.tui.replay import interleave_turns, stats_from_memory
+from agent.cli.tui.replay import interleave_turns, stats_from_memory
 
 
 class TestTuiReplay(unittest.TestCase):

@@ -53,8 +53,8 @@ from agent.plugins.registry import (
 )
 from agent.skills.init import init_skill as create_skill_template
 from agent.skills.registry import get_skill_registry
-from agent.tui import run_agent_tui
-from agent.tui.plain import print_event
+from agent.cli.tui import run_agent_tui
+from agent.cli.tui.plain import print_event
 
 app = typer.Typer(help=f"{APP_NAME} - task execution AI agent")
 config_app = typer.Typer(help="Manage API keys and agent settings")

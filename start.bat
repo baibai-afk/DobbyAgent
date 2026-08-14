@@ -3,10 +3,7 @@ setlocal EnableExtensions
 
 REM Orion Agent Desktop — one-click dev launcher (Windows)
 cd /d "%~dp0"
-set "DESKTOP=%CD%"
-cd ..
 set "ROOT=%CD%"
-cd /d "%DESKTOP%"
 
 echo.
 echo ========================================
@@ -14,10 +11,10 @@ echo   Orion Agent Desktop
 echo ========================================
 echo.
 
-REM --- Virtual environment (repo root) ---
+REM --- Virtual environment ---
 if not exist "%ROOT%\.venv\Scripts\python.exe" (
     echo [ERROR] Virtual environment not found.
-    echo         Run setup.bat from the project root first.
+    echo         Run cli\setup.bat first.
     pause
     exit /b 1
 )
@@ -29,14 +26,12 @@ REM --- Python desktop extra ---
 python -c "import agent.desktop" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] Installing Python desktop dependencies...
-    cd /d "%ROOT%"
     python -m pip install -e ".[desktop]"
     if errorlevel 1 (
         echo [ERROR] pip install -e ".[desktop]" failed.
         pause
         exit /b 1
     )
-    cd /d "%~dp0"
 )
 
 REM --- Node.js ---
@@ -48,7 +43,7 @@ if errorlevel 1 (
 )
 
 if not exist "node_modules" (
-    echo [INFO] Installing desktop npm dependencies...
+    echo [INFO] Installing npm dependencies...
     call npm install
     if errorlevel 1 (
         echo [ERROR] npm install failed.

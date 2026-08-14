@@ -4,8 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agent.config import reset_settings
-from agent.tui.schedule_ui import schedule_table_row
-from agent.tui.skills_ui import format_skill_row, init_skill, load_skill_rows
+from agent.cli.tui.schedule_ui import schedule_table_row
+from agent.cli.tui.skills_ui import format_skill_row, init_skill, load_skill_rows
 
 
 class TestTuiSkills(unittest.TestCase):
@@ -22,7 +22,7 @@ class TestTuiSkills(unittest.TestCase):
         self.assertIsNone(path)
         self.assertEqual(error, "Enter a skill name.")
 
-    @patch("agent.tui.skills_ui.get_skill_registry")
+    @patch("agent.cli.tui.skills_ui.get_skill_registry")
     def test_load_skill_rows_sorted(self, mock_registry) -> None:
         skill_b = type("S", (), {"name": "b", "source": "w", "description": "B", "path": Path("/b")})()
         skill_a = type("S", (), {"name": "a", "source": "w", "description": "A", "path": Path("/a")})()

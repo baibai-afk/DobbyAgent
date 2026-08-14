@@ -1,7 +1,7 @@
 import unittest
 
 from agent.memory import AgentEvent
-from agent.tui.renderer import (
+from agent.cli.tui.renderer import (
     format_header_stats,
     render_event,
     render_user_message,

@@ -12,6 +12,16 @@ from agent.schedule.templates import default_job_name, resolve_prompt
 from agent.tools.base import Tool, ToolResult
 
 
+def _schedule_runner_hint() -> str:
+    settings = get_settings()
+    if getattr(settings, "schedule_embed_in_desktop", True):
+        return (
+            "Cron jobs run automatically while Orion Desktop is open "
+            "(built-in schedule daemon). For headless use, run `agent schedule daemon`."
+        )
+    return "Keep `agent schedule daemon` running for jobs to fire."
+
+
 def _parse_push_ids(push: str | list[str] | None) -> list[str]:
     if push is None:
         return []
@@ -37,7 +47,8 @@ class CreateScheduleTool(Tool):
         "Register a recurring unattended agent job (cron). Use when the user wants "
         "automation on a schedule, e.g. 'every day at 8am organize news' or "
         "'weekday morning brief'. Writes to .agent/schedules/jobs.json. "
-        "Jobs run only while `agent schedule daemon` is running. "
+        "While Orion Desktop is open, cron runs via the built-in schedule daemon; "
+        "otherwise keep `agent schedule daemon` running. "
         "Cron uses SCHEDULE_TIMEZONE (default Asia/Shanghai): 5 fields "
         "(minute hour day month weekday) or presets like daily_8am, morning_brief."
     )
@@ -140,7 +151,7 @@ class CreateScheduleTool(Tool):
             output=(
                 f"Created scheduled job '{job.name}' (id={job.id}).\n"
                 f"Cron: {job.cron} ({tz}){push_note}\n"
-                "Keep `agent schedule daemon` running for jobs to fire. "
+                f"{_schedule_runner_hint()} "
                 "Test with: agent schedule run-once "
                 f"{job.id}"
             ),

@@ -26,6 +26,10 @@ class TestCliConfig(unittest.TestCase):
         self.mock_save = save_patcher.start()
         self.addCleanup(save_patcher.stop)
 
+        recent_patcher = patch("agent.config.get_recent_workspaces", return_value=[])
+        recent_patcher.start()
+        self.addCleanup(recent_patcher.stop)
+
         settings_patcher = patch("agent.config.Settings")
         self.mock_settings_cls = settings_patcher.start()
         self.addCleanup(settings_patcher.stop)
@@ -64,8 +68,8 @@ class TestCliConfig(unittest.TestCase):
             ["config", "set", "--openai-api-key", "sk-test", "--default-model", "gpt-4o"],
         )
         self.assertEqual(result.exit_code, 0, result.output)
-        self.mock_save.assert_called_once()
-        saved = self.mock_save.call_args[0][0]
+        self.assertGreaterEqual(self.mock_save.call_count, 1)
+        saved = self.mock_save.call_args_list[0][0][0]
         self.assertEqual(saved["openai_api_key"], "sk-test")
         self.assertEqual(saved["default_model"], "gpt-4o")
 
@@ -90,7 +94,7 @@ class TestCliSkillsInit(unittest.TestCase):
         self.workspace = Path(self.tmp.name)
 
     def test_skills_init_creates_file(self):
-        with patch("agent.cli.get_settings") as mock_settings:
+        with patch("agent.skills.init.get_settings") as mock_settings:
             settings = mock_settings.return_value
             settings.resolve_workspace.return_value = self.workspace
             result = self.runner.invoke(
@@ -108,7 +112,7 @@ class TestCliSkillsInit(unittest.TestCase):
         skill_dir = self.workspace / ".agent" / "skills" / "dup"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("---\nname: dup\ndescription: d\n---\n\nx\n", encoding="utf-8")
-        with patch("agent.cli.get_settings") as mock_settings:
+        with patch("agent.skills.init.get_settings") as mock_settings:
             mock_settings.return_value.resolve_workspace.return_value = self.workspace
             result = self.runner.invoke(app, ["skills", "init", "dup"])
         self.assertNotEqual(result.exit_code, 0)

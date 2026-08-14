@@ -39,12 +39,12 @@ from agent.goal.parser import parse_goal_command
 from agent.goal.service import GoalTransitionError
 from agent.session_store import create_session, load_session, save_session
 
-from agent.tui.prompt_input import PromptTextArea
-from agent.tui.renderer import format_goal_bar, format_header_stats, render_event, render_user_message
+from agent.cli.tui.prompt_input import PromptTextArea
+from agent.cli.tui.renderer import format_goal_bar, format_header_stats, render_event, render_user_message
 
-from agent.tui.replay import interleave_turns, stats_from_memory
+from agent.cli.tui.replay import interleave_turns, stats_from_memory
 
-from agent.tui.screens import (
+from agent.cli.tui.screens import (
     NEW_CONVERSATION,
     AttachFilesResult,
     AttachFilesScreen,
@@ -65,9 +65,9 @@ from agent.tui.screens import (
     MemoryMenuResult,
     MemoryMenuScreen,
 )
-from agent.tui.trace_replay_ui import TraceReplayResult, TraceReplayScreen
+from agent.cli.tui.trace_replay_ui import TraceReplayResult, TraceReplayScreen
 
-from agent.tui.stats import SessionStats
+from agent.cli.tui.stats import SessionStats
 
 
 

@@ -9,6 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from agent.config import get_settings
 from agent.schedule.models import ScheduledJob
 from agent.schedule.parser import resolve_cron
+from agent.schedule.models import JobRunResult
 from agent.schedule.runner import run_scheduled_job
 from agent.schedule.store import get_job, jobs_path, load_jobs
 
@@ -112,8 +113,8 @@ class ScheduleService:
             self._scheduler.shutdown(wait=False)
 
 
-def run_once(job_id: str) -> None:
+def run_once(job_id: str) -> JobRunResult:
     job = get_job(job_id)
     if job is None:
         raise ValueError(f"Job not found: {job_id}")
-    run_scheduled_job(job)
+    return run_scheduled_job(job)

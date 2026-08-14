@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 from textual.worker import WorkerState
 
-from agent.tui.app import AgentTuiApp
+from agent.cli.tui.app import AgentTuiApp
 
 
 def _mock_worker(*, state: WorkerState) -> MagicMock:

@@ -3,8 +3,8 @@ from __future__ import annotations
 from rich.text import Text
 
 from agent.memory import AgentEvent, TaskMemory
-from agent.tui.renderer import render_event, render_user_message
-from agent.tui.stats import SessionStats
+from agent.cli.tui.renderer import render_event, render_user_message
+from agent.cli.tui.stats import SessionStats
 
 
 def stats_from_memory(memory: TaskMemory) -> SessionStats:

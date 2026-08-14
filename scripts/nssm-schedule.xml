@@ -2,7 +2,7 @@
 <!--
   NSSM service reference for Orion Agent schedule daemon.
 
-  Prefer install-daemon.bat on Windows. Manual NSSM example:
+  Prefer cli/install-daemon.bat on Windows. Manual NSSM example:
 
     nssm install TaskAgentSchedule ^
       "C:\path\to\AGENT\.venv\Scripts\agent.exe" ^
