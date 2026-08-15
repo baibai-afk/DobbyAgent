@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createSchedule, deleteSchedule, listSchedules, runSchedule } from "../api/client";
-import { Page } from "./SkillsPage";
+import { EmptyState, FieldLabel, Page, StatusBanner } from "../components/ui";
 
 const CRON_OPTIONS = [
   { id: "daily_9am", label: "每天 9:00" },
@@ -42,6 +42,7 @@ export function SchedulePage() {
   const [cron, setCron] = useState("daily_9am");
   const [prompt, setPrompt] = useState("");
   const [msg, setMsg] = useState("");
+  const [msgOk, setMsgOk] = useState(true);
 
   const reload = () => listSchedules().then(setJobs).catch(() => setJobs([]));
   useEffect(() => {
@@ -50,6 +51,7 @@ export function SchedulePage() {
 
   const onCreate = async () => {
     if (!prompt.trim()) {
+      setMsgOk(false);
       setMsg("请输入任务内容");
       return;
     }
@@ -60,23 +62,22 @@ export function SchedulePage() {
         prompt: prompt.trim(),
         enabled: true,
       });
+      setMsgOk(true);
       setMsg("已创建");
       setName("");
       setPrompt("");
       reload();
     } catch (e) {
+      setMsgOk(false);
       setMsg(String(e));
     }
   };
 
   return (
-    <Page title="调度">
-      <p className="text-sm text-muted mb-4">
-        定时任务会在 Desktop 运行期间自动执行，无需单独启动 <code>agent schedule daemon</code>。
-      </p>
-      <div className="card mb-6 p-4 space-y-4">
+    <Page title="调度" subtitle="按 cron 定时执行 Agent 任务，适合日报、巡检与自动化简报。">
+      <section className="card p-4 space-y-4">
         <label className="block text-sm">
-          <span className="text-muted block mb-1">任务</span>
+          <FieldLabel>任务</FieldLabel>
           <textarea
             className="input min-h-[96px]"
             placeholder="描述 Agent 要定期执行的任务，例如：检查项目 git 状态并生成简报"
@@ -84,9 +85,9 @@ export function SchedulePage() {
             onChange={(e) => setPrompt(e.target.value)}
           />
         </label>
-        <div className="grid grid-cols-2 gap-4">
-          <label className="text-sm">
-            <span className="text-muted block mb-1">时间</span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="text-sm block">
+            <FieldLabel>时间</FieldLabel>
             <select className="input" value={cron} onChange={(e) => setCron(e.target.value)}>
               {CRON_OPTIONS.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -95,8 +96,8 @@ export function SchedulePage() {
               ))}
             </select>
           </label>
-          <label className="text-sm">
-            <span className="text-muted block mb-1">名称</span>
+          <label className="text-sm block">
+            <FieldLabel>名称</FieldLabel>
             <input
               className="input"
               placeholder="可选，留空使用任务摘要"
@@ -108,44 +109,49 @@ export function SchedulePage() {
         <button className="btn" onClick={() => void onCreate()} disabled={!prompt.trim()}>
           创建任务
         </button>
-      </div>
-
-      {msg && <p className="text-sm text-muted mb-4">{msg}</p>}
+        <StatusBanner message={msg} tone={msgOk ? "success" : "error"} />
+      </section>
 
       <div className="card overflow-hidden">
-        <table className="w-full text-sm">
+        <table className="data-table">
           <thead>
-            <tr className="border-b border-border bg-card-elevated text-left">
-              <th className="px-4 py-2 font-medium">任务</th>
-              <th className="px-4 py-2 font-medium">时间</th>
-              <th className="px-4 py-2 font-medium">名称</th>
-              <th className="px-4 py-2 font-medium w-28">操作</th>
+            <tr>
+              <th>任务</th>
+              <th>时间</th>
+              <th>名称</th>
+              <th className="w-28">操作</th>
             </tr>
           </thead>
           <tbody>
             {jobs.length === 0 && (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-muted">
-                  暂无调度任务
+                <td colSpan={4}>
+                  <EmptyState title="暂无调度任务" description="在上方填写任务内容与执行时间后创建。" />
                 </td>
               </tr>
             )}
             {jobs.map((j) => (
-              <tr key={String(j.id)} className="border-b border-border last:border-0 hover:bg-border/20">
-                <td className="px-4 py-3 max-w-md" title={String(j.prompt || "")}>
+              <tr key={String(j.id)}>
+                <td className="max-w-md" title={String(j.prompt || "")}>
                   {taskLabel(j)}
                 </td>
-                <td className="px-4 py-3 text-muted">{timeLabel(j)}</td>
-                <td className="px-4 py-3">{String(j.name || "—")}</td>
-                <td className="px-4 py-3">
+                <td className="text-muted">{timeLabel(j)}</td>
+                <td>{String(j.name || "—")}</td>
+                <td>
                   <div className="flex gap-2">
                     <button
                       className="btn-sm"
-                      onClick={() => runSchedule(String(j.id)).then(() => setMsg("已运行"))}
+                      onClick={() => {
+                        setMsgOk(true);
+                        void runSchedule(String(j.id)).then(() => setMsg("已运行"));
+                      }}
                     >
                       运行
                     </button>
-                    <button className="btn-sm" onClick={() => deleteSchedule(String(j.id)).then(reload)}>
+                    <button
+                      className="btn-danger"
+                      onClick={() => void deleteSchedule(String(j.id)).then(reload)}
+                    >
                       删除
                     </button>
                   </div>

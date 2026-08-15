@@ -19,6 +19,7 @@ class ChatResumeRequest(BaseModel):
     session_id: str
     approved: bool | None = None
     answer: str | None = None
+    trust_tool: bool = False
 
 
 class ChatCancelRequest(BaseModel):
@@ -27,6 +28,10 @@ class ChatCancelRequest(BaseModel):
 
 class SessionCreateRequest(BaseModel):
     title: str = "新建任务"
+
+
+class SessionPatchRequest(BaseModel):
+    title: str
 
 
 class SkillInitRequest(BaseModel):

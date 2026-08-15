@@ -1,20 +1,31 @@
+import { highlightCode } from "../lib/syntaxHighlight";
+
 export function TextFilePreview({
   content,
   truncated,
+  filename = "",
 }: {
   content: string;
   truncated?: boolean;
+  filename?: string;
 }) {
+  const html = filename ? highlightCode(content, filename) : content;
+
   return (
-    <div className="h-full flex flex-col min-h-0">
+    <div className="h-full flex flex-col min-h-0 preview-code-body">
       {truncated && (
-        <div className="shrink-0 px-3 py-2 text-xs text-amber-200 bg-amber-500/10 border-b border-amber-500/30">
+        <div className="syntax-truncate-banner">
           内容已截断（超过 100KB），仅显示前 100KB
         </div>
       )}
-      <pre className="flex-1 overflow-auto p-4 text-sm whitespace-pre-wrap font-mono text-foreground m-0 bg-card-elevated">
-        {content}
-      </pre>
+      {filename ? (
+        <pre
+          className="syntax-block syntax-code-block flex-1 overflow-auto"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      ) : (
+        <pre className="syntax-code-block flex-1 overflow-auto">{content}</pre>
+      )}
     </div>
   );
 }

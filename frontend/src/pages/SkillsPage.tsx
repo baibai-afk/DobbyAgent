@@ -10,6 +10,7 @@ import {
   updateSkill,
   validateSkillId,
 } from "../api/client";
+import { Page, StatusBanner } from "../components/ui";
 
 type SkillRow = {
   name: string;
@@ -143,14 +144,14 @@ export function SkillsPage() {
   };
 
   return (
-    <Page title="技能">
+    <Page title="技能" subtitle="工作区 .agent/skills 下的 Agent 技能；对话中可自动匹配或由你手动选用。">
       <div className="flex flex-col h-full min-h-0 gap-4 overflow-y-auto pb-6">
         <section className="card p-4 shrink-0">
           <div className="mb-3">
             <h3 className="text-sm font-medium mb-1">新建技能</h3>
             <p className="text-xs text-muted leading-relaxed">
               技能是可复用的工作流说明。创建后会在{" "}
-              <span className="font-mono text-[11px] bg-card-elevated px-1 rounded">{skillsDir || ".agent/skills"}</span>{" "}
+              <span className="font-mono text-[11px] bg-card-elevated px-1 rounded-control">{skillsDir || ".agent/skills"}</span>{" "}
               下生成目录。
             </p>
           </div>
@@ -178,7 +179,7 @@ export function SkillsPage() {
             </button>
           </div>
           {msg && (
-            <p className={`text-xs mt-2 ${msgOk ? "text-emerald-400" : "text-muted"}`}>{msg}</p>
+            <p className={`text-xs mt-2 ${msgOk ? "text-accent" : "text-muted"}`}>{msg}</p>
           )}
         </section>
 
@@ -213,14 +214,14 @@ export function SkillsPage() {
                       {r.name}
                     </button>
                     {r.source && (
-                      <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-card-elevated text-muted">
+                      <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-pill bg-card-elevated text-muted">
                         {r.source}
                       </span>
                     )}
                   </div>
                   <p className="text-sm text-foreground-muted line-clamp-3">{r.description || "无描述"}</p>
                   {previewName === r.name && previewBody && (
-                    <pre className="mt-2 text-[11px] text-muted whitespace-pre-wrap font-mono max-h-32 overflow-y-auto bg-card-elevated rounded p-2 border border-border">
+                    <pre className="mt-2 text-[11px] text-muted whitespace-pre-wrap font-mono max-h-32 overflow-y-auto bg-card-elevated rounded-control p-2 border-0">
                       {previewBody.slice(0, 400)}
                       {previewBody.length > 400 ? "…" : ""}
                     </pre>
@@ -257,7 +258,7 @@ export function SkillsPage() {
 
       {editing && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-card border border-border rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-panel">
+          <div className="bg-card rounded-card shadow-float border-0 w-full max-w-2xl max-h-[90vh] flex flex-col">
             <div className="p-4 border-b border-border shrink-0">
               <h3 className="font-semibold">编辑技能 · {editing}</h3>
             </div>
@@ -285,10 +286,10 @@ export function SkillsPage() {
               </label>
             </div>
             <div className="p-4 border-t border-border flex gap-2 shrink-0">
-              <button className="flex-1 py-2 border border-border rounded-lg hover:bg-card-elevated" onClick={() => setEditing(null)}>
+              <button className="flex-1 py-2 border border-border rounded-control hover:bg-card-elevated" onClick={() => setEditing(null)}>
                 取消
               </button>
-              <button className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim" onClick={() => void saveEdit()}>
+              <button className="flex-1 py-2 bg-accent text-white rounded-control hover:bg-accent-dim" onClick={() => void saveEdit()}>
                 保存
               </button>
             </div>
@@ -298,25 +299,3 @@ export function SkillsPage() {
     </Page>
   );
 }
-
-function Page({
-  title,
-  children,
-  actions,
-}: {
-  title: string;
-  children: React.ReactNode;
-  actions?: React.ReactNode;
-}) {
-  return (
-    <div className="p-6 h-full flex flex-col min-h-0 overflow-hidden">
-      <div className="flex items-center justify-between gap-4 mb-4 shrink-0">
-        <h2 className="text-xl font-semibold">{title}</h2>
-        {actions}
-      </div>
-      <div className="flex-1 min-h-0 overflow-y-auto pb-8">{children}</div>
-    </div>
-  );
-}
-
-export { Page };

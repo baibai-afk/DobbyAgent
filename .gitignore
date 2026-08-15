@@ -15,6 +15,7 @@ frontend/*.tsbuildinfo
 node_modules/
 electron/dist/
 release/
+build/python-env/
 
 # Test / cache
 .pytest_cache/

@@ -128,7 +128,10 @@ def evaluate_continuation(
     if step_limit_reached:
         return GoalContinuation.AutoResume
 
-    if not had_tool_calls or finish_called:
+    if finish_called:
+        return GoalContinuation.Stop
+
+    if not had_tool_calls:
         return GoalContinuation.AutoResume
 
     return GoalContinuation.Stop

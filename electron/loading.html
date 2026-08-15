@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Orion Agent</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: system-ui, sans-serif;
+        background: #0b0e14;
+        color: rgba(255, 255, 255, 0.92);
+      }
+      .box {
+        text-align: center;
+        padding: 24px;
+        line-height: 1.6;
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+        color: rgba(255, 255, 255, 0.65);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="box">
+      <h1>Orion Agent</h1>
+      <p id="status">正在启动…</p>
+    </div>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const status = params.get("status");
+      if (status) document.getElementById("status").textContent = status;
+    </script>
+  </body>
+</html>

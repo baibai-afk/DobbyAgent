@@ -134,9 +134,10 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!polling || !target || target.kind !== "file") return;
-    const id = window.setInterval(() => setRefreshKey((k) => k + 1), 1000);
+    const intervalMs = fileData && fileData.size > 100_000 ? 5000 : 3000;
+    const id = window.setInterval(() => setRefreshKey((k) => k + 1), intervalMs);
     return () => window.clearInterval(id);
-  }, [polling, target]);
+  }, [polling, target, fileData?.size]);
 
   const openFile = useCallback((path: string) => {
     setTarget({ kind: "file", path: normalizePreviewPath(path) });

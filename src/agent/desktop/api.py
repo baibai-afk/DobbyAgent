@@ -113,6 +113,7 @@ def create_app() -> FastAPI:
                 session_id=body.session_id,
                 approved=body.approved,
                 answer=body.answer,
+                trust_tool=body.trust_tool,
             )
             ensure_runtime_idle(runtime)
         except SessionBusyError as exc:

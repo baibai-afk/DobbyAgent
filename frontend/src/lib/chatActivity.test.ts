@@ -147,4 +147,25 @@ describe("mergeAgentEventIntoMessages", () => {
     );
     expect(results).toHaveLength(1);
   });
+
+  it("replaces duplicate final bubbles in the current turn", () => {
+    const withUser: ChatItem[] = [
+      { kind: "user", id: "u1", content: "go", at: 1 },
+    ];
+    const firstFinal = mergeAgentEventIntoMessages(withUser, {
+      type: "final",
+      content: "First answer",
+    });
+    const secondFinal = mergeAgentEventIntoMessages(firstFinal, {
+      type: "final",
+      content: "Second answer",
+    });
+    const finals = secondFinal.filter(
+      (item) => item.kind === "agent" && item.event.type === "final"
+    );
+    expect(finals).toHaveLength(1);
+    if (finals[0].kind === "agent") {
+      expect(finals[0].event.content).toBe("Second answer");
+    }
+  });
 });

@@ -79,6 +79,22 @@ def title_from_user_text(content: str, *, max_len: int = 40) -> str | None:
     return text[: max_len - 1] + "…"
 
 
+def is_internal_user_message(content: str | None) -> bool:
+    """True for agent-injected user turns (goal/plan nudges) — hide in UI history."""
+    text = (content or "").strip()
+    if not text:
+        return False
+    if text.startswith("[Goal continuation]"):
+        return True
+    if text.startswith("Focus on the CURRENT plan step only:"):
+        return True
+    if "Continue remaining work. Call update_goal(status=\"complete\")" in text:
+        return True
+    if "Continue the task using tools until it is fully complete." in text:
+        return True
+    return False
+
+
 @dataclass
 class PendingInteraction:
     kind: Literal["approval", "ask_user", "skill_proposal"]
@@ -209,6 +225,8 @@ class TaskMemory:
 
     def maybe_update_title_from_user(self, content: str) -> None:
         """Set session title from the first real user message when still a placeholder."""
+        if is_internal_user_message(content):
+            return
         if not is_placeholder_title(self.title):
             return
         derived = title_from_user_text(content)

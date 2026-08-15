@@ -76,11 +76,11 @@ function PlanProgressBar({
 }) {
   const label = task.length > 40 ? `${task.slice(0, 37)}…` : task;
   return (
-    <div className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-3 py-2 text-xs text-violet-200">
-      <span className="font-medium">
+    <div className="rounded-card shadow-float border border-state-active/35 bg-state-active/[0.06] px-3 py-2 text-xs text-foreground-muted">
+      <span className="font-medium text-foreground">
         Plan {current}/{total}
       </span>
-      {label ? <span className="text-violet-300/80"> · 当前：{label}</span> : null}
+      {label ? <span className="text-foreground-muted"> · 当前：{label}</span> : null}
     </div>
   );
 }
@@ -393,12 +393,28 @@ function collapseSummary(ev: AgentEvent, durationMs?: number): string {
   }
 }
 
+function isHeadingLine(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith("【") && t.includes("】");
+}
+
+function AgentMessageBody({ content }: { content: string }) {
+  const lines = String(content ?? "").split("\n");
+  return (
+    <div className="agent-message-body">
+      {lines.map((line, i) => (
+        <div key={i} className={isHeadingLine(line) ? "agent-message-heading" : undefined}>
+          {line || "\u00A0"}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function UserMessageBubble({ content }: { content: string }) {
   return (
     <div className="flex justify-end">
-      <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-accent text-white px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm">
-        {content}
-      </div>
+      <div className="bubble-user-soft">{content}</div>
     </div>
   );
 }
@@ -423,7 +439,7 @@ function AgentEventBubble({
       <button
         type="button"
         onClick={onToggle}
-        className="flex items-center gap-1.5 text-xs text-muted hover:text-foreground px-2 py-1 rounded-lg hover:bg-card-elevated w-full text-left transition-colors"
+        className="flex items-center gap-1.5 text-xs text-muted hover:text-foreground px-2 py-1 rounded-control hover:bg-white/[0.04] w-full text-left transition-colors"
       >
         <ChevronRight className="w-3.5 h-3.5 shrink-0" />
         <span>{summary}</span>
@@ -431,22 +447,23 @@ function AgentEventBubble({
     );
   }
 
+  const extraClass =
+    ev.type === "final"
+      ? "bubble-final"
+      : ev.type === "error"
+        ? "border border-red-500/40 bg-red-500/10"
+        : ev.type === "interrupted"
+          ? "bubble-interrupted"
+          : ev.type === "goal_status" || ev.type === "goal_resume"
+            ? "bubble-goal"
+            : "";
+
   return (
-    <div
-      className={`rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-sm ${
-        ev.type === "final" ? "border-emerald-500/40 bg-emerald-500/10" : ""
-      } ${ev.type === "error" ? "border-red-500/40 bg-red-500/10" : ""} ${
-        ev.type === "interrupted" ? "border-amber-500/40 bg-amber-500/10" : ""
-      } ${
-        ev.type === "goal_status" || ev.type === "goal_resume"
-          ? "border-emerald-500/30 bg-emerald-500/8"
-          : ""
-      }`}
-    >
+    <div className={`bubble-agent ${extraClass}`.trim()}>
       <div className="flex items-center justify-between gap-2 mb-1">
         <div className="text-xs text-muted flex items-center gap-1.5">
           {streaming && (
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+            <span className="inline-block w-1.5 h-1.5 rounded-full bg-state-running animate-pulse" />
           )}
           {streaming && ev.type === "thought_delta"
             ? "思考"
@@ -465,7 +482,7 @@ function AgentEventBubble({
           </button>
         )}
       </div>
-      <pre className="whitespace-pre-wrap font-sans m-0 text-foreground/90">{String(ev.content ?? "")}</pre>
+      <AgentMessageBody content={String(ev.content ?? "")} />
     </div>
   );
 }
@@ -474,9 +491,9 @@ function StreamActivityRow({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 text-xs text-muted px-2 py-1">
       <span className="inline-flex gap-1">
-        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:0ms]" />
-        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:150ms]" />
-        <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:300ms]" />
+        <span className="activity-dot [animation-delay:0ms]" />
+        <span className="activity-dot [animation-delay:150ms]" />
+        <span className="activity-dot [animation-delay:300ms]" />
       </span>
       <span>{label}</span>
     </div>
@@ -637,7 +654,8 @@ export function ChatMessageList({
   };
 
   return (
-    <div ref={scrollRef} className="relative flex-1 min-h-0 overflow-y-auto px-6 py-4 space-y-3">
+    <div ref={scrollRef} className="relative flex-1 min-h-0 overflow-y-auto">
+      <div className="chat-column">
       {planProgress && (
         <PlanProgressBar
           current={planProgress.current}
@@ -687,12 +705,13 @@ export function ChatMessageList({
           <button
             type="button"
             onClick={jumpToLatest}
-            className="pointer-events-auto px-3 py-1.5 rounded-full border border-border bg-card-elevated text-xs text-foreground shadow-panel hover:bg-border/40 transition-colors"
+            className="pointer-events-auto px-3 py-1.5 rounded-pill border border-border bg-card-elevated text-xs text-foreground shadow-float hover:bg-border/40 transition-colors"
           >
             ↓ 新消息
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -724,7 +743,7 @@ export function ApprovalModal({
   onAnswer,
 }: {
   paused: PausedPayload;
-  onApprove: (ok: boolean) => void;
+  onApprove: (ok: boolean, dontAskAgain?: boolean) => void;
   onDeny: () => void;
   onAnswer: (text: string) => void;
 }) {
@@ -738,12 +757,12 @@ export function ApprovalModal({
     const preview = body.length > 600 ? `${body.slice(0, 600)}…` : body;
     return (
       <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+        <div className="modal-surface w-full max-w-lg max-h-[85vh] overflow-y-auto">
           <h3 className="font-semibold mb-2 text-foreground">保存为技能？</h3>
           <p className="text-sm text-muted mb-3">
             任务结束后 Agent 建议将本次工作流保存为可复用技能。
           </p>
-          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3 space-y-2">
+          <div className="mb-3 rounded-control bg-card-elevated p-3 space-y-2">
             <div>
               <div className="text-[11px] text-muted mb-0.5">名称</div>
               <div className="text-sm font-medium text-foreground">{skillName}</div>
@@ -765,13 +784,13 @@ export function ApprovalModal({
           </div>
           <div className="flex gap-2">
             <button
-              className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated"
+              className="flex-1 py-2 border border-border rounded-control text-foreground-muted hover:bg-card-elevated"
               onClick={onDeny}
             >
               跳过
             </button>
             <button
-              className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim"
+              className="flex-1 py-2 bg-accent text-white rounded-control hover:bg-accent-dim"
               onClick={() => onApprove(true)}
             >
               保存技能
@@ -785,7 +804,7 @@ export function ApprovalModal({
   if (paused.kind === "ask_user") {
     return (
       <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-md shadow-panel">
+        <div className="modal-surface w-full max-w-md">
           <h3 className="font-semibold mb-2 text-foreground">Agent 提问</h3>
           <p className="text-sm text-muted mb-4">
             {paused.question || String(paused.arguments?.question || "")}
@@ -796,7 +815,7 @@ export function ApprovalModal({
             onChange={(e) => setAnswer(e.target.value)}
             placeholder="输入回答..."
           />
-          <button className="w-full py-2 bg-accent text-white rounded-lg hover:bg-accent-dim" onClick={() => onAnswer(answer)}>
+          <button className="w-full py-2 bg-accent text-white rounded-control hover:bg-accent-dim" onClick={() => onAnswer(answer)}>
             提交
           </button>
         </div>
@@ -810,7 +829,7 @@ export function ApprovalModal({
   if (tool === "spawn_subagents" && coderTasks.length > 0) {
     return (
       <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-        <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+        <div className="modal-surface w-full max-w-lg max-h-[85vh] overflow-y-auto">
           <h3 className="font-semibold mb-2 text-foreground">子 Agent 批量审批</h3>
           <p className="text-sm text-muted mb-3">
             以下 {coderTasks.length} 个 Coder 子任务将并行执行，是否批准？
@@ -819,7 +838,7 @@ export function ApprovalModal({
             {coderTasks.map((item, index) => (
               <li
                 key={index}
-                className="rounded-lg border border-border bg-card-elevated p-2 text-sm text-foreground-muted"
+                className="rounded-control bg-card-elevated p-2 text-sm text-foreground-muted"
               >
                 {String(item.task || `Task ${index + 1}`)}
               </li>
@@ -827,13 +846,13 @@ export function ApprovalModal({
           </ul>
           <div className="flex gap-2">
             <button
-              className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated"
+              className="flex-1 py-2 border border-border rounded-control text-foreground-muted hover:bg-card-elevated"
               onClick={onDeny}
             >
               拒绝
             </button>
             <button
-              className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim"
+              className="flex-1 py-2 bg-accent text-white rounded-control hover:bg-accent-dim"
               onClick={() => onApprove(true)}
             >
               全部批准
@@ -849,37 +868,52 @@ export function ApprovalModal({
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50">
-      <div className="bg-card border border-border rounded-xl p-6 w-full max-w-lg shadow-panel max-h-[85vh] overflow-y-auto">
+      <div className="modal-surface w-full max-w-lg max-h-[85vh] overflow-y-auto">
         <h3 className="font-semibold mb-2 text-foreground">{title}</h3>
         <p className="text-sm text-muted mb-3">
-          工具 <code className="text-xs bg-card-elevated px-1 py-0.5 rounded text-accent">{tool}</code> 请求执行权限
+          工具 <code className="inline-code">{tool}</code> 请求执行权限
         </p>
         {command && (
-          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3">
+          <div className="mb-3 rounded-control bg-card-elevated p-3">
             <div className="text-[11px] text-muted mb-1">命令</div>
             <pre className="text-sm font-mono whitespace-pre-wrap m-0 text-foreground/90">{command}</pre>
           </div>
         )}
         {paused.warning && (
-          <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200 whitespace-pre-wrap">
+          <div className="mb-3 rounded-control border border-state-running/35 bg-state-running/[0.06] p-3 text-sm text-state-running whitespace-pre-wrap">
             {paused.warning}
           </div>
         )}
         {!command && Object.keys(args).length > 0 && (
-          <div className="mb-3 rounded-lg border border-border bg-card-elevated p-3">
+          <div className="mb-3 rounded-control bg-card-elevated p-3">
             <div className="text-[11px] text-muted mb-1">参数</div>
             <pre className="text-xs font-mono whitespace-pre-wrap m-0 max-h-40 overflow-y-auto text-foreground/90">
               {formatArguments(args)}
             </pre>
           </div>
         )}
-        <div className="flex gap-2">
-          <button className="flex-1 py-2 border border-border rounded-lg text-foreground-muted hover:bg-card-elevated" onClick={onDeny}>
-            拒绝
-          </button>
-          <button className="flex-1 py-2 bg-accent text-white rounded-lg hover:bg-accent-dim" onClick={() => onApprove(true)}>
-            批准
-          </button>
+        <div className="flex flex-col gap-2">
+          {command && (
+            <p className="text-[11px] text-muted text-center">
+              「不再询问」将批准本次命令，并在本会话内自动批准白名单内的同类命令
+            </p>
+          )}
+          <div className="flex gap-2">
+            <button className="flex-1 py-2 border border-border rounded-control text-foreground-muted hover:bg-card-elevated" onClick={onDeny}>
+              拒绝
+            </button>
+            <button className="flex-1 py-2 bg-accent text-white rounded-control hover:bg-accent-dim" onClick={() => onApprove(true)}>
+              批准
+            </button>
+            {command && (
+              <button
+                className="flex-1 py-2 border border-accent/40 bg-accent/10 text-accent rounded-control hover:bg-accent/20"
+                onClick={() => onApprove(true, true)}
+              >
+                不再询问
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

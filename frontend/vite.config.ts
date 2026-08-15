@@ -2,7 +2,16 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "strip-crossorigin-for-electron",
+      transformIndexHtml(html) {
+        // file:// loads fail when script/link tags use crossorigin (blank window in Electron).
+        return html.replace(/\s+crossorigin/g, "");
+      },
+    },
+  ],
   server: {
     port: 5173,
     proxy: {
@@ -13,4 +22,7 @@ export default defineConfig({
     },
   },
   base: "./",
+  build: {
+    modulePreload: false,
+  },
 });

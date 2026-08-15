@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  ChevronDown,
+  Bot,
   FolderOpen,
   Hammer,
   Monitor,
@@ -17,6 +17,7 @@ import {
 } from "../api/client";
 
 import { useChatContext, type ChatMode } from "../context/ChatContext";
+import { SegmentedPicker } from "./ui";
 
 type ChatInputBarProps = {
   value: string;
@@ -42,6 +43,7 @@ type ChatInputBarProps = {
   onSessionNeeded: () => Promise<string>;
   onAttach?: (payload: { count: number; attachments: import("../api/client").SessionAttachment[] }) => void;
   compact?: boolean;
+  showInlineActivity?: boolean;
 };
 
 function basename(path: string): string {
@@ -78,6 +80,7 @@ export function ChatInputBar({
   onSessionNeeded,
   onAttach,
   compact = false,
+  showInlineActivity = true,
 }: ChatInputBarProps) {
   const navigate = useNavigate();
   const [wsOpen, setWsOpen] = useState(false);
@@ -93,11 +96,15 @@ export function ChatInputBar({
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      if (wsRef.current && !wsRef.current.contains(e.target as Node)) setWsOpen(false);
-      if (modelRef.current && !modelRef.current.contains(e.target as Node)) setModelOpen(false);
+      const target = e.target as Node;
+      if (wsRef.current && !wsRef.current.contains(target)) setWsOpen(false);
+      if (modelRef.current && !modelRef.current.contains(target)) {
+        setModelOpen(false);
+        setCustomModelOpen(false);
+      }
     };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
   }, []);
 
   const pickWorkspaceFolder = async () => {
@@ -163,52 +170,55 @@ export function ChatInputBar({
   };
 
   return (
-    <div className="p-4 border-t border-border bg-surface">
-      <div className="chat-input-shell max-w-4xl mx-auto min-w-0 w-full">
-        {busy && activityLabel && (
+    <div className="chat-input-footer">
+      <div className="max-w-4xl mx-auto w-full min-w-0 p-4">
+      <div className="chat-input-shell min-w-0 w-full">
+        {busy && activityLabel && showInlineActivity && (
           <div className="flex items-center gap-2 px-3 pb-2 text-xs text-muted">
             <span className="inline-flex gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:0ms]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:150ms]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-accent/70 animate-bounce [animation-delay:300ms]" />
+              <span className="activity-dot [animation-delay:0ms]" />
+              <span className="activity-dot [animation-delay:150ms]" />
+              <span className="activity-dot [animation-delay:300ms]" />
             </span>
             <span className="truncate">{activityLabel}</span>
           </div>
         )}
-        <div className="flex items-center gap-2 px-3 pt-3">
-          <div className="inline-flex rounded-full border border-border bg-card-elevated p-0.5 text-xs shrink-0">
+        <div className="flex items-center gap-2 px-3 pt-3 flex-wrap">
+          <div className="mode-toggle">
             <button
               type="button"
-              className={`px-2.5 py-1 rounded-full transition-colors ${chatMode === "auto" ? "bg-accent text-white" : "text-foreground-muted hover:bg-border/30 hover:text-foreground"}`}
+              className={`mode-toggle-btn ${chatMode === "auto" && !planMode ? "mode-toggle-btn-filled" : ""}`}
               disabled={busy}
-              onClick={() => onChatModeChange("auto")}
+              onClick={() => {
+                onPlanModeChange(false);
+                onChatModeChange("auto");
+              }}
               title="本条消息：自动模式"
             >
               自动
             </button>
             <button
               type="button"
-              className={`px-2.5 py-1 rounded-full transition-colors ${chatMode === "goal" ? "bg-emerald-600 text-white" : "text-foreground-muted hover:bg-border/30 hover:text-foreground"}`}
+              className={`mode-toggle-btn ${chatMode === "goal" && !planMode ? "mode-toggle-btn-filled" : ""}`}
               disabled={busy}
-              onClick={() => onChatModeChange("goal")}
+              onClick={() => {
+                onPlanModeChange(false);
+                onChatModeChange("goal");
+              }}
               title="本条消息：Goal 模式"
             >
               Goal
             </button>
+            <button
+              type="button"
+              className={`mode-toggle-btn ${planMode ? "mode-toggle-btn-filled" : ""}`}
+              disabled={busy}
+              onClick={() => onPlanModeChange(!planMode)}
+              title="本条消息：Plan 模式（生成计划并在右侧预览）"
+            >
+              Plan
+            </button>
           </div>
-          <button
-            type="button"
-            className={`px-2.5 py-1 rounded-full text-xs border shrink-0 transition-colors ${
-              planMode
-                ? "bg-violet-600 text-white border-violet-600"
-                : "border-border bg-card-elevated text-foreground-muted hover:bg-border/30 hover:text-foreground"
-            }`}
-            disabled={busy}
-            onClick={() => onPlanModeChange(!planMode)}
-            title="本条消息：Plan 模式（生成计划并在右侧预览）"
-          >
-            Plan
-          </button>
           <button
             type="button"
             className="icon-btn"
@@ -243,127 +253,133 @@ export function ChatInputBar({
         <div className="chat-toolbar">
           <div className="chat-toolbar-main">
             <div className="relative min-w-0" ref={wsRef}>
-              <button type="button" className="pill-btn max-w-full" onClick={() => setWsOpen((v) => !v)}>
-                <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-                <span className={`truncate ${compact ? "max-w-[72px]" : "max-w-[120px]"}`}>
-                  {workspaceLabel}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
-              </button>
-              {wsOpen && (
-                <div className="dropdown-menu">
-                  {recentWorkspaces.map((path) => (
-                    <button
-                      key={path}
-                      type="button"
-                      className={`dropdown-item ${path === workspace ? "active" : ""}`}
-                      onClick={() => {
-                        onWorkspaceChange(path);
-                        setWsOpen(false);
-                      }}
-                    >
-                      {basename(path)}
-                      <span className="text-xs text-muted block truncate">{path}</span>
-                    </button>
-                  ))}
-                  {!recentWorkspaces.length && (
-                    <div className="px-3 py-2 text-xs text-muted">暂无最近 workspace</div>
-                  )}
+            <SegmentedPicker
+              className={compact ? "max-w-[120px]" : "max-w-[160px]"}
+              label={workspaceLabel}
+              icon={<FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-70" />}
+              open={wsOpen}
+              onToggle={(e) => {
+                e.stopPropagation();
+                setWsOpen((v) => !v);
+                setModelOpen(false);
+              }}
+            >
+              <div className="dropdown-menu">
+                {recentWorkspaces.map((path) => (
                   <button
+                    key={path}
                     type="button"
-                    className="dropdown-item border-t border-border text-emerald-400"
+                    className={`dropdown-item ${path === workspace ? "active" : ""}`}
                     onClick={() => {
+                      onWorkspaceChange(path);
                       setWsOpen(false);
-                      void pickWorkspaceFolder();
                     }}
                   >
-                    选择文件夹…
+                    {basename(path)}
+                    <span className="text-xs text-muted block truncate">{path}</span>
                   </button>
-                </div>
-              )}
+                ))}
+                {!recentWorkspaces.length && (
+                  <div className="px-3 py-2 text-xs text-muted">暂无最近 workspace</div>
+                )}
+                <button
+                  type="button"
+                  className="dropdown-item border-t border-border text-accent"
+                  onClick={() => {
+                    setWsOpen(false);
+                    void pickWorkspaceFolder();
+                  }}
+                >
+                  选择文件夹…
+                </button>
+              </div>
+            </SegmentedPicker>
             </div>
 
             <div className="relative min-w-0" ref={modelRef}>
-              <button type="button" className="pill-btn max-w-full" onClick={() => setModelOpen((v) => !v)}>
-                <span className="font-medium text-xs opacity-70 shrink-0">Z</span>
-                <span className={`truncate ${compact ? "max-w-[88px]" : "max-w-[140px]"}`}>
-                  {model ? modelLabel(model, customModelEntries) : "模型"}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
-              </button>
-              {modelOpen && (
-                <div className="dropdown-menu">
-                  {modelOptions.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`dropdown-item ${m === model ? "active" : ""}`}
-                      onClick={() => {
-                        onModelChange(m);
-                        setModelOpen(false);
-                        setCustomModelOpen(false);
-                      }}
-                    >
-                      {modelLabel(m, customModelEntries)}
-                    </button>
-                  ))}
+            <SegmentedPicker
+              className={compact ? "max-w-[120px]" : "max-w-[180px]"}
+              label={model ? modelLabel(model, customModelEntries) : "模型"}
+              icon={<Bot className="w-3.5 h-3.5 shrink-0 opacity-70" />}
+              open={modelOpen}
+              onToggle={(e) => {
+                e.stopPropagation();
+                setModelOpen((v) => !v);
+                setWsOpen(false);
+              }}
+            >
+              <div className="dropdown-menu">
+                {modelOptions.map((m) => (
                   <button
+                    key={m}
                     type="button"
-                    className="dropdown-item text-emerald-400"
+                    className={`dropdown-item ${m === model ? "active" : ""}`}
                     onClick={() => {
-                      setCustomModelOpen(true);
-                      setCustomModelInput(model && !models.includes(model) ? model : "");
+                      onModelChange(m);
+                      setModelOpen(false);
+                      setCustomModelOpen(false);
                     }}
                   >
-                    自定义…
+                    {modelLabel(m, customModelEntries)}
                   </button>
-                  {customModelOpen && (
-                    <div className="px-3 py-2 border-t border-border space-y-2 w-72">
-                      <input
-                        className="input text-sm"
-                        placeholder="显示名称（可选）"
-                        value={customModelLabel}
-                        onChange={(e) => setCustomModelLabel(e.target.value)}
-                      />
-                      <input
-                        className="input text-sm font-mono"
-                        placeholder="模型 ID，如 ollama/llama3.2"
-                        value={customModelInput}
-                        onChange={(e) => setCustomModelInput(e.target.value)}
-                      />
-                      <input
-                        className="input text-sm font-mono"
-                        placeholder="API Base（可选）"
-                        value={customModelBase}
-                        onChange={(e) => setCustomModelBase(e.target.value)}
-                      />
-                      <input
-                        className="input text-sm"
-                        type="password"
-                        placeholder="API Key（可选）"
-                        value={customModelKey}
-                        onChange={(e) => setCustomModelKey(e.target.value)}
-                      />
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          className="btn-sm flex-1"
-                          onClick={() => void applyCustomModel(false)}
-                        >
-                          本次使用
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-sm flex-1"
-                          onClick={() => void applyCustomModel(true)}
-                        >
-                          保存并选用
-                        </button>
-                      </div>
+                ))}
+                <button
+                  type="button"
+                  className="dropdown-item text-accent"
+                  onClick={() => {
+                    setCustomModelOpen(true);
+                    setCustomModelInput(model && !models.includes(model) ? model : "");
+                  }}
+                >
+                  自定义…
+                </button>
+                {customModelOpen && (
+                  <div className="px-3 py-2 border-t border-border space-y-2 w-72">
+                    <input
+                      className="input text-sm"
+                      placeholder="显示名称（可选）"
+                      value={customModelLabel}
+                      onChange={(e) => setCustomModelLabel(e.target.value)}
+                    />
+                    <input
+                      className="input text-sm font-mono"
+                      placeholder="模型 ID，如 ollama/llama3.2"
+                      value={customModelInput}
+                      onChange={(e) => setCustomModelInput(e.target.value)}
+                    />
+                    <input
+                      className="input text-sm font-mono"
+                      placeholder="API Base（可选）"
+                      value={customModelBase}
+                      onChange={(e) => setCustomModelBase(e.target.value)}
+                    />
+                    <input
+                      className="input text-sm"
+                      type="password"
+                      placeholder="API Key（可选）"
+                      value={customModelKey}
+                      onChange={(e) => setCustomModelKey(e.target.value)}
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className="btn-sm flex-1"
+                        onClick={() => void applyCustomModel(false)}
+                      >
+                        本次使用
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-sm flex-1"
+                        onClick={() => void applyCustomModel(true)}
+                      >
+                        保存并选用
+                      </button>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
+            </SegmentedPicker>
             </div>
 
             {!compact && (
@@ -394,7 +410,7 @@ export function ChatInputBar({
               compact ? (
                 <button
                   type="button"
-                  className="icon-btn shrink-0 text-amber-800 hover:bg-amber-50"
+                  className="icon-btn shrink-0 text-state-running hover:bg-state-running/10 hover:text-state-running"
                   onClick={onCancel}
                   title="暂停 Agent"
                 >
@@ -403,7 +419,7 @@ export function ChatInputBar({
               ) : (
                 <button
                   type="button"
-                  className="px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm hover:bg-amber-100 flex items-center gap-1.5 shrink-0"
+                  className="px-3 py-2 rounded-control border border-state-running/35 bg-state-running/10 text-state-running text-sm hover:bg-state-running/15 flex items-center gap-1.5 shrink-0 transition-colors"
                   onClick={onCancel}
                   title="暂停 Agent"
                 >
@@ -423,6 +439,7 @@ export function ChatInputBar({
             </button>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

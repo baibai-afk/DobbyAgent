@@ -3,6 +3,7 @@ import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as http from "http";
+import { pathToFileURL } from "url";
 
 const API_HOST = process.env.DESKTOP_API_HOST || "127.0.0.1";
 const API_PORT = Number(process.env.DESKTOP_API_PORT || 8770);
@@ -12,8 +13,40 @@ const VITE_DEV_URL = process.env.VITE_DEV_URL || "http://localhost:5173";
 let mainWindow: BrowserWindow | null = null;
 let apiProcess: ChildProcess | null = null;
 
-function repoRoot(): string {
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+function loadingPagePath(): string {
+  return path.join(__dirname, "loading.html");
+}
+
+async function showLoadingPage(win: BrowserWindow, status: string): Promise<void> {
+  const loadingPath = loadingPagePath();
+  if (fs.existsSync(loadingPath)) {
+    await win.loadFile(loadingPath, { query: { status } });
+    return;
+  }
+  await win.loadURL(
+    `data:text/html;charset=utf-8,${encodeURIComponent(
+      `<body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1117;color:#e8ecf4;font-family:system-ui"><p>${status}</p></body>`
+    )}`
+  );
+}
+
+function showFatalError(title: string, message: string): void {
+  dialog.showErrorBox(title, message);
+}
+
+/** App root inside asar (electron + frontend/dist). */
+function appRoot(): string {
   return path.resolve(__dirname, "../..");
+}
+
+/** Extra resources next to app.asar (bundled Python venv). */
+function resourcesRoot(): string {
+  return process.resourcesPath;
 }
 
 function isDevMode(): boolean {
@@ -23,26 +56,56 @@ function isDevMode(): boolean {
   return !app.isPackaged;
 }
 
+function devRepoRoot(): string {
+  return path.resolve(__dirname, "../..");
+}
+
 function pythonCommand(): string {
   if (process.platform === "win32") {
-    const venv = path.join(repoRoot(), ".venv", "Scripts", "python.exe");
-    if (fs.existsSync(venv)) return venv;
+    if (app.isPackaged) {
+      const bundled = path.join(resourcesRoot(), "python-env", "Scripts", "python.exe");
+      if (fs.existsSync(bundled)) return bundled;
+    }
+    const devVenv = path.join(devRepoRoot(), ".venv", "Scripts", "python.exe");
+    if (fs.existsSync(devVenv)) return devVenv;
     return "python";
   }
-  const venv = path.join(repoRoot(), ".venv", "bin", "python3");
-  if (fs.existsSync(venv)) return venv;
+  if (app.isPackaged) {
+    const bundled = path.join(resourcesRoot(), "python-env", "bin", "python3");
+    if (fs.existsSync(bundled)) return bundled;
+  }
+  const devVenv = path.join(devRepoRoot(), ".venv", "bin", "python3");
+  if (fs.existsSync(devVenv)) return devVenv;
   return "python3";
+}
+
+function apiWorkingDirectory(): string {
+  if (app.isPackaged) {
+    return app.getPath("documents");
+  }
+  return devRepoRoot();
 }
 
 function startApi(): void {
   if (isDevMode() && process.env.SKIP_API_SPAWN === "1") return;
   const py = pythonCommand();
+  const cwd = apiWorkingDirectory();
   apiProcess = spawn(py, ["-m", "agent.desktop.serve"], {
-    cwd: repoRoot(),
-    env: { ...process.env },
-    stdio: "ignore",
+    cwd,
+    env: {
+      ...process.env,
+      DESKTOP_ENABLED: "true",
+      DESKTOP_API_HOST: API_HOST,
+      DESKTOP_API_PORT: String(API_PORT),
+    },
+    stdio: app.isPackaged ? "pipe" : "ignore",
     windowsHide: true,
   });
+  if (app.isPackaged && apiProcess.stderr) {
+    apiProcess.stderr.on("data", (chunk: Buffer) => {
+      console.error(`[api] ${chunk.toString()}`);
+    });
+  }
 }
 
 function stopApi(): void {
@@ -52,7 +115,7 @@ function stopApi(): void {
   apiProcess = null;
 }
 
-function waitForHealth(timeoutMs = 30000): Promise<void> {
+function waitForHealth(timeoutMs = 60000): Promise<void> {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {
@@ -72,7 +135,7 @@ function waitForHealth(timeoutMs = 30000): Promise<void> {
 }
 
 function productionIndexPath(): string {
-  return path.join(repoRoot(), "frontend", "dist", "index.html");
+  return path.join(appRoot(), "frontend", "dist", "index.html");
 }
 
 async function loadMainWindowContent(win: BrowserWindow): Promise<void> {
@@ -87,20 +150,18 @@ async function loadMainWindowContent(win: BrowserWindow): Promise<void> {
   const indexPath = productionIndexPath();
   if (!fs.existsSync(indexPath)) {
     throw new Error(
-      `Missing UI build at ${indexPath}. Run "npm run build:ui" from the repository root.`
+      `Missing UI build at ${indexPath}. Rebuild with "npm run build" or run pack.bat.`
     );
   }
-  await win.loadFile(indexPath);
+  await win.loadURL(`${pathToFileURL(indexPath).href}#/`);
 }
 
 async function createWindow(): Promise<void> {
-  if (!isDevMode()) {
-    startApi();
-    await waitForHealth();
-  }
-
-  const iconPath = path.join(repoRoot(), "frontend", "public", "favicon.ico");
-  const windowIcon = fs.existsSync(iconPath) ? iconPath : undefined;
+  const iconCandidates = [
+    path.join(appRoot(), "frontend", "public", "favicon.ico"),
+    path.join(resourcesRoot(), "icon.ico"),
+  ];
+  const windowIcon = iconCandidates.find((p) => fs.existsSync(p));
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -110,7 +171,7 @@ async function createWindow(): Promise<void> {
     title: "Orion Agent",
     icon: windowIcon,
     show: false,
-    backgroundColor: "#f8fafc",
+    backgroundColor: "#0f1117",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -124,9 +185,31 @@ async function createWindow(): Promise<void> {
     mainWindow?.focus();
   });
 
-  mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => {
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    if (!isMainFrame || !mainWindow) return;
     console.error(`Failed to load ${url}: ${code} ${description}`);
+    void showLoadingPage(mainWindow, `Load failed (${code}): ${description}`);
+    mainWindow.show();
   });
+
+  if (!isDevMode()) {
+    await showLoadingPage(mainWindow, "正在启动后端服务…");
+    mainWindow.show();
+    startApi();
+    try {
+      await waitForHealth();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showFatalError(
+        "Orion Agent 启动失败",
+        `${message}\n\nPython: ${pythonCommand()}\n工作目录: ${apiWorkingDirectory()}\n\n` +
+          "若已有一个实例在运行，请先关闭后再试。"
+      );
+      app.quit();
+      return;
+    }
+    await showLoadingPage(mainWindow, "正在加载界面…");
+  }
 
   try {
     await loadMainWindowContent(mainWindow);
@@ -135,9 +218,12 @@ async function createWindow(): Promise<void> {
     console.error(message);
     await mainWindow.loadURL(
       `data:text/html;charset=utf-8,${encodeURIComponent(
-        `<body style="font-family:system-ui;padding:24px;line-height:1.5">` +
+        `<body style="font-family:system-ui;padding:24px;line-height:1.5;background:#0f1117;color:#e8ecf4">` +
           `<h2>Orion Agent failed to start</h2><pre>${message}</pre>` +
-          `<p>Dev: run <code>npm run dev</code> from the repository root.</p></body>`
+          `<p>Dev: run <code>npm run dev</code> or <code>start.bat</code>.</p>` +
+          `<p>Packaged: ensure Python backend was bundled (run pack.bat).</p>` +
+          `<p>Python: ${pythonCommand()}</p>` +
+          `<p>CWD: ${apiWorkingDirectory()}</p></body>`
       )}`
     );
     mainWindow.show();
@@ -150,7 +236,16 @@ async function createWindow(): Promise<void> {
 }
 
 app.whenReady().then(() => {
-  // Drop the default File / Edit / View menu bar (keep a minimal app menu on macOS).
+  if (!gotSingleInstanceLock) return;
+
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
   if (process.platform === "darwin") {
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
@@ -184,6 +279,7 @@ app.whenReady().then(() => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
     const result = await dialog.showOpenDialog(win!, {
       properties: ["openDirectory"],
+      defaultPath: apiWorkingDirectory(),
     });
     if (result.canceled || !result.filePaths.length) return null;
     return result.filePaths[0];
@@ -193,8 +289,21 @@ app.whenReady().then(() => {
       await shell.openExternal(url.trim());
     }
   });
+  ipcMain.handle("open-path", async (_event, absPath: string) => {
+    if (typeof absPath === "string" && absPath.trim()) {
+      await shell.openPath(absPath.trim());
+    }
+  });
+  ipcMain.handle("show-item-in-folder", async (_event, absPath: string) => {
+    if (typeof absPath === "string" && absPath.trim()) {
+      shell.showItemInFolder(absPath.trim());
+    }
+  });
   void createWindow().catch((err) => {
+    const message = err instanceof Error ? err.message : String(err);
     console.error("createWindow failed:", err);
+    showFatalError("Orion Agent 启动失败", message);
+    app.quit();
   });
 });
 
@@ -208,7 +317,10 @@ app.on("before-quit", () => stopApi());
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0 && mainWindow === null) {
     void createWindow().catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
       console.error("createWindow failed:", err);
+      showFatalError("Orion Agent 启动失败", message);
+      app.quit();
     });
   }
 });

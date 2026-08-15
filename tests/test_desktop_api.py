@@ -455,6 +455,108 @@ class TestDesktopApi(unittest.TestCase):
         mock_exec.assert_called_once()
         self.assertEqual(mock_exec.call_args.args[1].action, "cancel")
 
+    def test_workspace_list_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "readme.md").write_text("hello", encoding="utf-8")
+            (workspace / "src").mkdir()
+            (workspace / "src" / "main.py").write_text("print(1)", encoding="utf-8")
+            with patch("agent.desktop.routes_workspace.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace.resolve()
+                res = self.client.get("/api/workspace/list")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["path"], "")
+        names = {e["name"] for e in data["entries"]}
+        self.assertIn("readme.md", names)
+        self.assertIn("src", names)
+
+    def test_workspace_list_subdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "src").mkdir()
+            (workspace / "src" / "main.py").write_text("print(1)", encoding="utf-8")
+            with patch("agent.desktop.routes_workspace.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace.resolve()
+                with patch("agent.tools.file.get_settings", mock_settings):
+                    res = self.client.get("/api/workspace/list", params={"path": "src"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["path"], "src")
+        self.assertEqual([e["name"] for e in data["entries"]], ["main.py"])
+
+    def test_workspace_list_show_hidden(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / ".agent").mkdir()
+            (workspace / ".agent" / "MEMORY.md").write_text("mem", encoding="utf-8")
+            with patch("agent.desktop.routes_workspace.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace.resolve()
+                hidden = self.client.get("/api/workspace/list")
+                shown = self.client.get("/api/workspace/list", params={"show_hidden": "true"})
+        self.assertEqual(hidden.status_code, 200)
+        self.assertEqual(shown.status_code, 200)
+        self.assertNotIn(".agent", {e["name"] for e in hidden.json()["entries"]})
+        self.assertIn(".agent", {e["name"] for e in shown.json()["entries"]})
+
+    def test_workspace_resolve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            sample = workspace / "a.txt"
+            sample.write_text("x", encoding="utf-8")
+            with patch("agent.tools.file.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace.resolve()
+                res = self.client.get("/api/workspace/resolve", params={"path": "a.txt"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["is_file"])
+        self.assertIn("a.txt", data["absolute_path"])
+
+    def test_workspace_preview_binary_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            sample = workspace / "archive.zip"
+            sample.write_bytes(b"PK\x03\x04")
+            with patch("agent.tools.file.get_settings") as mock_settings:
+                mock_settings.return_value.resolve_workspace.return_value = workspace.resolve()
+                res = self.client.get("/api/workspace/preview", params={"path": "archive.zip"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["kind"], "binary")
+        self.assertFalse(data["previewable"])
+
+    def test_patch_session_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.session_store.get_settings") as mock_settings:
+                from agent.config import Settings
+
+                mock_settings.return_value = Settings(workspace_root=workspace)
+                from agent.session_store import create_session
+
+                sid = create_session("新建任务")
+                res = self.client.patch(f"/api/sessions/{sid}", json={"title": "我的任务"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["title"], "我的任务")
+
+    def test_memory_proposal_apply_dismiss(self) -> None:
+        with patch("agent.memory_system.proposals.get_proposal") as mock_get:
+            with patch("agent.memory_system.proposals.update_proposal_status") as mock_update:
+                mock_get.return_value = {
+                    "id": "p1",
+                    "title": "T",
+                    "rationale": "R",
+                    "steps": ["s1"],
+                    "status": "draft",
+                }
+                mock_update.return_value = True
+                apply_res = self.client.post("/api/memory/proposals/p1/apply")
+                dismiss_res = self.client.post("/api/memory/proposals/p1/dismiss")
+        self.assertEqual(apply_res.status_code, 200)
+        self.assertEqual(apply_res.json()["status"], "accepted")
+        self.assertEqual(dismiss_res.status_code, 200)
+        self.assertEqual(dismiss_res.json()["status"], "dismissed")
+
     def test_workspace_preview_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)

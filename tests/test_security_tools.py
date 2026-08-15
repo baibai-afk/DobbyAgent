@@ -228,6 +228,22 @@ class TestApprovalFlow(unittest.TestCase):
         apply_approval(memory, True)
         self.assertTrue(memory.pending.approved)
 
+    @patch("agent.config.get_settings")
+    def test_apply_approval_trusts_tool_for_session(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        mock_settings.return_value = settings
+
+        memory = TaskMemory()
+        memory.pending = PendingInteraction(
+            kind="approval",
+            tool_call={"id": "1", "name": "run_command", "arguments": {"command": "echo hi"}},
+            step=1,
+        )
+        apply_approval(memory, True, trust_session=True)
+        self.assertTrue(memory.pending.approved)
+        self.assertIn("run_command", memory.trusted_tools)
+
     def test_apply_answer_sets_text(self):
         memory = TaskMemory()
         memory.pending = PendingInteraction(

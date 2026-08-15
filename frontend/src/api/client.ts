@@ -109,9 +109,9 @@ export async function testModel(body: {
   });
 }
 
-export async function listSessions(limit = 20) {
+export async function listSessions(limit = 20, offset = 0) {
   return request<Array<{ id: string; title: string; updated_at: number }>>(
-    `/api/sessions?limit=${limit}`
+    `/api/sessions?limit=${limit}&offset=${offset}`
   );
 }
 
@@ -142,6 +142,13 @@ export async function getSessionDetail(sessionId: string) {
 export async function createDraftSession(title: string) {
   return request<{ session_id: string; title: string }>("/api/sessions/draft", {
     method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function patchSessionTitle(sessionId: string, title: string) {
+  return request<{ session_id: string; title: string }>(`/api/sessions/${sessionId}`, {
+    method: "PATCH",
     body: JSON.stringify({ title }),
   });
 }
@@ -267,8 +274,23 @@ export async function memoryAction(action: "index" | "export" | "cluster" | "dec
   return request<Record<string, unknown>>(`/api/memory/${action}`, { method: "POST", body: "{}" });
 }
 
-export async function listProposals() {
-  return request<Array<Record<string, unknown>>>("/api/memory/proposals");
+export async function listProposals(status = "draft") {
+  const q = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request<Array<Record<string, unknown>>>(`/api/memory/proposals${q}`);
+}
+
+export async function applyProposal(proposalId: string) {
+  return request<Record<string, unknown>>(`/api/memory/proposals/${proposalId}/apply`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export async function dismissProposal(proposalId: string) {
+  return request<Record<string, unknown>>(`/api/memory/proposals/${proposalId}/dismiss`, {
+    method: "POST",
+    body: "{}",
+  });
 }
 
 export type KbDocument = {
@@ -358,6 +380,7 @@ export type FilePreviewData = {
   filename: string;
   size: number;
   modified_at: number;
+  previewable?: boolean;
   content?: string;
   truncated?: boolean;
   mime?: string;
@@ -368,6 +391,33 @@ export type UrlPreviewData = {
   kind: "url";
   url: string;
 };
+
+export type WorkspaceEntry = {
+  name: string;
+  path: string;
+  kind: "file" | "dir";
+  size?: number;
+};
+
+export type WorkspaceListData = {
+  path: string;
+  entries: WorkspaceEntry[];
+};
+
+export async function listWorkspaceFiles(path = "", showHidden = false) {
+  const q = new URLSearchParams();
+  if (path) q.set("path", path);
+  if (showHidden) q.set("show_hidden", "true");
+  const suffix = q.toString() ? `?${q}` : "";
+  return request<WorkspaceListData>(`/api/workspace/list${suffix}`);
+}
+
+export async function resolveWorkspacePath(path: string) {
+  const q = new URLSearchParams({ path });
+  return request<{ path: string; absolute_path: string; is_file: boolean; is_dir: boolean }>(
+    `/api/workspace/resolve?${q}`
+  );
+}
 
 export async function previewWorkspaceFile(path: string) {
   const q = new URLSearchParams({ path });
@@ -454,6 +504,7 @@ export async function* streamResume(
     session_id: string;
     approved?: boolean;
     answer?: string;
+    trust_tool?: boolean;
   },
   signal?: AbortSignal
 ): AsyncGenerator<{ event: string; data: unknown }> {

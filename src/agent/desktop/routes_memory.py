@@ -64,3 +64,27 @@ def api_memory_decay(stale_days: int = 90) -> dict[str, int]:
 @router.get("/proposals")
 def api_memory_proposals(status: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
     return list_proposals(status=status, limit=limit)
+
+
+@router.post("/proposals/{proposal_id}/apply")
+def api_memory_proposal_apply(proposal_id: str) -> dict[str, Any]:
+    from agent.memory_system.proposals import get_proposal, update_proposal_status
+
+    proposal = get_proposal(proposal_id.strip())
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"Proposal not found: {proposal_id}")
+    update_proposal_status(proposal_id.strip(), "accepted")
+    proposal["status"] = "accepted"
+    return proposal
+
+
+@router.post("/proposals/{proposal_id}/dismiss")
+def api_memory_proposal_dismiss(proposal_id: str) -> dict[str, Any]:
+    from agent.memory_system.proposals import get_proposal, update_proposal_status
+
+    proposal = get_proposal(proposal_id.strip())
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"Proposal not found: {proposal_id}")
+    update_proposal_status(proposal_id.strip(), "dismissed")
+    proposal["status"] = "dismissed"
+    return proposal

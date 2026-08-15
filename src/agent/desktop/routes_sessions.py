@@ -14,12 +14,13 @@ from agent.desktop.schemas import (
     SessionAttachRequest,
     SessionCreateRequest,
     SessionDetachRequest,
+    SessionPatchRequest,
 )
 from agent.browser.errors import BrowserSessionError
 from agent.browser.live import get_live_browser_state, user_click, user_navigate, user_type
 from agent.security.url_guard import UrlGuardError
 from agent.ingest.attach import attach_files, detach_attachment
-from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session
+from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session, update_session_title
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -39,9 +40,11 @@ def _load_memory(session_id: str):
 
 
 @router.get("")
-def api_list_sessions(limit: int = 50) -> list[dict[str, Any]]:
+def api_list_sessions(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     rows = list_sessions()
-    return rows[:limit]
+    start = max(0, offset)
+    end = start + max(1, min(limit, 100))
+    return rows[start:end]
 
 
 @router.post("/draft")
@@ -69,6 +72,18 @@ def api_session_detail(session_id: str) -> dict[str, Any]:
     runtime = get_runtime(session_id)
     detail["running"] = bool(runtime is not None and runtime.running)
     return detail
+
+
+@router.patch("/{session_id}")
+def api_patch_session(session_id: str, body: SessionPatchRequest) -> dict[str, str]:
+    try:
+        update_session_title(session_id, body.title)
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg) from exc
+    clean = body.title.strip()[:80]
+    return {"session_id": session_id, "title": clean}
 
 
 @router.post("/{session_id}/attach")

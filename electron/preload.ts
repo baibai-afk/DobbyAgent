@@ -7,4 +7,6 @@ contextBridge.exposeInMainWorld("orionDesktop", {
   pickFiles: (): Promise<string[]> => ipcRenderer.invoke("pick-files"),
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("pick-folder"),
   openExternalUrl: (url: string): Promise<void> => ipcRenderer.invoke("open-external-url", url),
+  openPath: (absPath: string): Promise<void> => ipcRenderer.invoke("open-path", absPath),
+  showItemInFolder: (absPath: string): Promise<void> => ipcRenderer.invoke("show-item-in-folder", absPath),
 });

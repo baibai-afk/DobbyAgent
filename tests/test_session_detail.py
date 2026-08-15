@@ -59,6 +59,32 @@ class TestSessionDetail(unittest.TestCase):
         self.assertEqual(len(detail["attachments"]), 1)
         self.assertEqual(detail["attachments"][0]["original_name"], "a.txt")
 
+    def test_hides_goal_continuation_prompt_as_user_turn(self) -> None:
+        from agent.goal.integration import CONTINUATION_PROMPT
+
+        mem = TaskMemory(session_id="s6")
+        mem.messages = [
+            {"role": "user", "content": "帮我整理 README"},
+            {
+                "role": "user",
+                "content": CONTINUATION_PROMPT.format(description="整理 README"),
+            },
+        ]
+        mem.events = [
+            AgentEvent(type="thought", content="step 1"),
+            AgentEvent(type="final", content="part 1"),
+            AgentEvent(type="thought", content="step 2"),
+            AgentEvent(type="final", content="part 2"),
+        ]
+        detail = get_session_detail_from_memory(mem)
+        user_turns = [t for t in detail["turns"] if t["role"] == "user"]
+        self.assertEqual(len(user_turns), 1)
+        self.assertEqual(user_turns[0]["content"], "帮我整理 README")
+        self.assertEqual(detail["meta"]["user_turns"], 1)
+        agent_turns = [t for t in detail["turns"] if t["role"] == "agent"]
+        self.assertEqual(len(agent_turns), 1)
+        self.assertEqual(agent_turns[0]["content"], "part 2")
+
 
 if __name__ == "__main__":
     unittest.main()

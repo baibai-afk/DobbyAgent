@@ -45,16 +45,21 @@ export function GoalBar({
   };
 
   return (
-    <div className="shrink-0 border-b border-border bg-emerald-500/8 px-4 py-2">
+    <div className="goal-sub-bar">
+      <div className="chat-column-shell">
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5 text-sm font-medium text-emerald-300">
+        <div className="flex items-center gap-1.5 text-sm font-medium text-accent">
           <Target className="w-4 h-4" />
           {goalMode ? "Goal 模式" : "Goal"}
         </div>
 
         {goal ? (
           <>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-200">
+            <span
+              className={
+                goal.state === "Complete" ? "pill-tag-complete" : "pill-tag"
+              }
+            >
               {goal.state}
             </span>
             <span className="text-sm text-foreground-muted truncate max-w-md" title={goal.description}>
@@ -86,6 +91,7 @@ export function GoalBar({
             {goalMode ? "发送消息后将自动创建 Goal 并持续执行直到完成" : statusText || "暂无 Goal"}
           </span>
         )}
+      </div>
       </div>
     </div>
   );

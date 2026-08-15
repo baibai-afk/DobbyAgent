@@ -8,7 +8,7 @@ import {
   kbUpload,
   kbUploadFiles,
 } from "../api/client";
-import { Page } from "./SkillsPage";
+import { Page } from "../components/ui";
 
 export function KnowledgePage() {
   const [collections, setCollections] = useState<Array<{ collection: string; doc_count: number }>>([]);
@@ -95,18 +95,14 @@ export function KnowledgePage() {
   };
 
   return (
-    <Page title="知识库">
+    <Page title="知识库" subtitle="上传文档供 Agent 检索">
       <div className="flex flex-col h-full min-h-0 gap-4">
-        <p className="text-sm text-muted shrink-0">
-          上传 PDF、Word、Markdown 等文档到知识库，Agent 对话时可通过 kb_search 检索这些内容。
-        </p>
-
-        <div className="flex gap-4 flex-1 min-h-0">
-          <aside className="w-44 shrink-0 overflow-y-auto">
-          <div className="text-xs font-medium text-muted uppercase mb-2">集合</div>
+        <div className="split-layout flex-1 min-h-0">
+          <aside className="split-sidebar">
+          <div className="text-xs font-medium text-muted uppercase mb-2 px-1">集合</div>
           <button
             onClick={() => setSelectedCollection(null)}
-            className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${
+            className={`w-full text-left px-3 py-2 rounded-control text-sm mb-1 ${
               selectedCollection === null ? "bg-accent text-white" : "hover:bg-border/30"
             }`}
           >
@@ -116,7 +112,7 @@ export function KnowledgePage() {
             <button
               key={c.collection}
               onClick={() => setSelectedCollection(c.collection)}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm mb-1 ${
+              className={`w-full text-left px-3 py-2 rounded-control text-sm mb-1 ${
                 selectedCollection === c.collection ? "bg-accent text-white" : "hover:bg-border/30"
               }`}
             >
@@ -129,13 +125,13 @@ export function KnowledgePage() {
           )}
         </aside>
 
-        <div className="flex-1 card overflow-auto min-h-0">
-          <table className="w-full text-sm">
+        <div className="card overflow-auto min-h-0 flex flex-col">
+          <table className="data-table">
             <thead>
-              <tr className="border-b border-border bg-card-elevated text-left">
-                <th className="px-4 py-2 font-medium">文件名</th>
-                <th className="px-4 py-2 font-medium w-28">集合</th>
-                <th className="px-4 py-2 font-medium w-20">操作</th>
+              <tr>
+                <th>文件名</th>
+                <th className="w-28">集合</th>
+                <th className="w-20">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -147,14 +143,14 @@ export function KnowledgePage() {
                 </tr>
               )}
               {docs.map((d) => (
-                <tr key={d.path} className="border-b border-border last:border-0 hover:bg-border/20">
-                  <td className="px-4 py-2 truncate" title={d.path}>
+                <tr key={d.path}>
+                  <td className="truncate" title={d.path}>
                     {d.filename}
                   </td>
-                  <td className="px-4 py-2 text-muted">{d.collection}</td>
-                  <td className="px-4 py-2">
+                  <td className="text-muted">{d.collection}</td>
+                  <td>
                     <button
-                      className="p-1 text-muted hover:text-red-600"
+                      className="p-1 text-muted hover:text-red-400"
                       title="删除"
                       onClick={() => void onRemove(d)}
                     >

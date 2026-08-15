@@ -253,7 +253,13 @@ async def stream_agent_events(
         yield event_to_sse(item)
 
 
-def resume_session(*, session_id: str, approved: bool | None, answer: str | None) -> SessionRuntime:
+def resume_session(
+    *,
+    session_id: str,
+    approved: bool | None,
+    answer: str | None,
+    trust_tool: bool = False,
+) -> SessionRuntime:
     runtime = get_runtime(session_id)
     if runtime is None:
         memory = load_session(session_id)
@@ -273,7 +279,7 @@ def resume_session(*, session_id: str, approved: bool | None, answer: str | None
     if pending.kind == "approval":
         if approved is None:
             raise ValueError("approved is required for approval resume.")
-        apply_approval(runtime.memory, approved)
+        apply_approval(runtime.memory, approved, trust_session=trust_tool)
     elif pending.kind == "ask_user":
         if not answer:
             raise ValueError("answer is required for ask_user resume.")

@@ -260,6 +260,27 @@ export function mergeAgentEventIntoMessages(prev: ChatItem[], ev: AgentEvent): C
       { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },
     ];
   }
+  if (ev.type === "final") {
+    let lastUserIdx = -1;
+    for (let i = prev.length - 1; i >= 0; i -= 1) {
+      if (prev[i].kind === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const kept: ChatItem[] = [];
+    for (let i = 0; i < prev.length; i += 1) {
+      const item = prev[i];
+      if (i > lastUserIdx && item.kind === "agent" && item.event.type === "final") {
+        continue;
+      }
+      kept.push(item);
+    }
+    return [
+      ...kept,
+      { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },
+    ];
+  }
   return [
     ...prev,
     { kind: "agent", id: nextStreamItemId("agent"), event: ev, at: Date.now() },

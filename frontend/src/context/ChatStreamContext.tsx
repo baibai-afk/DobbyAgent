@@ -40,6 +40,7 @@ type ChatStreamContextValue = {
   resumeInteraction: (body: {
     approved?: boolean;
     answer?: string;
+    trustTool?: boolean;
     sessionId?: string | null;
     reloadGoal?: () => Promise<void>;
   }) => Promise<void>;
@@ -315,6 +316,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     async (body: {
       approved?: boolean;
       answer?: string;
+      trustTool?: boolean;
       sessionId?: string | null;
       reloadGoal?: () => Promise<void>;
     }) => {
@@ -333,6 +335,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
             session_id: sid,
             approved: body.approved,
             answer: body.answer,
+            trust_tool: body.trustTool,
           },
           abort.signal
         ),

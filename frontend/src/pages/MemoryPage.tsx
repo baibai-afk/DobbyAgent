@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { getMemory, listProposals, memoryAction } from "../api/client";
-import { Page } from "./SkillsPage";
+import { getMemory, listProposals, memoryAction, applyProposal, dismissProposal } from "../api/client";
+import { InfoCallout, Page, SectionTitle, StatCard, StatusBanner } from "../components/ui";
 
 type MemoryData = {
   path?: string;
@@ -51,6 +51,8 @@ export function MemoryPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const [proposalBusy, setProposalBusy] = useState<string | null>(null);
+
   const reload = useCallback(async () => {
     setLoading(true);
     try {
@@ -83,25 +85,40 @@ export function MemoryPage() {
     }
   };
 
+  const onProposalAction = async (id: string, action: "apply" | "dismiss") => {
+    setProposalBusy(id);
+    setMsg("");
+    try {
+      if (action === "apply") {
+        await applyProposal(id);
+        setMsg("已采纳该整理建议");
+      } else {
+        await dismissProposal(id);
+        setMsg("已忽略该整理建议");
+      }
+      await reload();
+    } catch (e) {
+      setMsg(String(e));
+    } finally {
+      setProposalBusy(null);
+    }
+  };
+
   const stats = data?.stats || {};
   const content = String(data?.content || "").trim();
   const isEmpty = !content;
 
   return (
-    <Page title="记忆">
-      <div className="overflow-y-auto h-full space-y-6 pb-6">
-        {/* 说明 */}
-        <div className="card p-4 bg-blue-50/50 border-blue-100">
-          <h3 className="text-sm font-medium mb-2">这是什么？</h3>
-          <p className="text-sm text-foreground-muted leading-relaxed">
-            记忆是 Agent 的<strong>长期笔记</strong>，保存在工作区的{" "}
-            <code className="text-xs bg-card-elevated px-1 py-0.5 rounded border border-border">.agent/MEMORY.md</code>
-            。对话时 Agent 会自动读取其中的用户偏好、项目背景、约定等信息；你也可以在聊天里让 Agent 帮你更新记忆。
-          </p>
-        </div>
+    <Page title="记忆" subtitle="长期笔记与向量索引，让 Agent 跨会话记住偏好与项目背景。">
+      <InfoCallout title="这是什么？">
+        <p>
+          记忆是 Agent 的<strong className="text-foreground">长期笔记</strong>，保存在工作区的{" "}
+          <code className="text-xs bg-card-elevated px-1 py-0.5 rounded-control border border-border">.agent/MEMORY.md</code>
+          。对话时 Agent 会自动读取其中的用户偏好、项目背景、约定等信息；你也可以在聊天里让 Agent 帮你更新记忆。
+        </p>
+      </InfoCallout>
 
-        {/* 状态 */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <StatCard label="向量片段" value={String(stats.chunks ?? 0)} />
           <StatCard label="文档数" value={String(stats.documents ?? 0)} />
           <StatCard label="向量后端" value={String(data?.vector_backend || "—")} />
@@ -116,7 +133,7 @@ export function MemoryPage() {
               <button
                 key={a.id}
                 type="button"
-                className="card p-4 text-left hover:border-accent/40 hover:bg-border/20 transition-colors disabled:opacity-50"
+                className="card-hover p-4 text-left disabled:opacity-50"
                 disabled={busy !== null}
                 onClick={() => void act(a.id)}
               >
@@ -127,25 +144,25 @@ export function MemoryPage() {
               </button>
             ))}
           </div>
-          {msg && <p className="text-sm text-emerald-700 mt-3">{msg}</p>}
+          <StatusBanner message={msg} tone="success" />
         </section>
 
-        {/* MEMORY.md 预览 */}
         <section>
-          <div className="flex items-center justify-between mb-2">
-            <div>
-              <h3 className="text-sm font-medium">MEMORY.md 内容</h3>
-              {data?.path && (
-                <p className="text-[11px] text-muted font-mono truncate max-w-xl" title={data.path}>
-                  {data.path}
-                </p>
-              )}
-            </div>
-            <button className="btn-sm flex items-center gap-1" onClick={() => void reload()} disabled={loading}>
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              刷新
-            </button>
-          </div>
+          <SectionTitle
+            action={
+              <button className="btn-sm flex items-center gap-1" onClick={() => void reload()} disabled={loading}>
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                刷新
+              </button>
+            }
+          >
+            MEMORY.md 内容
+          </SectionTitle>
+          {data?.path && (
+            <p className="text-[11px] text-muted font-mono truncate max-w-xl mb-2 -mt-1" title={data.path}>
+              {data.path}
+            </p>
+          )}
           <div className="card p-4 min-h-[120px] max-h-72 overflow-y-auto">
             {isEmpty ? (
               <p className="text-sm text-muted">
@@ -171,21 +188,36 @@ export function MemoryPage() {
                 <li key={String(p.id)} className="card p-3">
                   <div className="font-medium text-sm">{String(p.title || "未命名")}</div>
                   <div className="text-sm text-muted mt-1">{String(p.rationale || "")}</div>
+                  {Array.isArray(p.steps) && (p.steps as string[]).length > 0 && (
+                    <ul className="mt-2 text-xs text-muted list-disc pl-4 space-y-0.5">
+                      {(p.steps as string[]).slice(0, 5).map((step, i) => (
+                        <li key={i}>{step}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex gap-2 mt-3">
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={proposalBusy !== null}
+                      onClick={() => void onProposalAction(String(p.id), "apply")}
+                    >
+                      {proposalBusy === String(p.id) ? "处理中…" : "采纳"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={proposalBusy !== null}
+                      onClick={() => void onProposalAction(String(p.id), "dismiss")}
+                    >
+                      忽略
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </section>
-      </div>
-    </Page>
-  );
-}
-
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="card p-3 text-center">
-      <div className="text-lg font-semibold">{value}</div>
-      <div className="text-xs text-muted mt-0.5">{label}</div>
-    </div>
+      </Page>
   );
 }

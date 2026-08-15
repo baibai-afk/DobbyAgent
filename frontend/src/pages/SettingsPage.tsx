@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { FolderOpen } from "lucide-react";
 import { CustomModelEntry, getSettings, patchSettings, testModel } from "../api/client";
-import { Page } from "./SkillsPage";
+import { FieldLabel, Page } from "../components/ui";
 
 type KeyStatus = { configured?: boolean; masked?: string };
 
@@ -90,6 +91,9 @@ export function SettingsPage() {
   const [subagentMaxParallel, setSubagentMaxParallel] = useState(3);
   const [visionModel, setVisionModel] = useState("");
   const [effectiveVisionModel, setEffectiveVisionModel] = useState("");
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
+  const [workspaceInput, setWorkspaceInput] = useState("");
 
   const reload = () =>
     getSettings().then((s) => {
@@ -105,11 +109,40 @@ export function SettingsPage() {
       );
       setVisionModel(String(s.vision_model || ""));
       setEffectiveVisionModel(String(s.effective_vision_model || s.default_model || ""));
+      const ws = String(s.workspace_root || "");
+      setWorkspaceRoot(ws);
+      setWorkspaceInput(ws);
+      setRecentWorkspaces((s.recent_workspaces as string[]) || []);
     });
 
   useEffect(() => {
     reload().catch(() => {});
   }, []);
+
+  const saveWorkspace = async (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      setMsg("请输入有效的工作目录路径");
+      return;
+    }
+    try {
+      await patchSettings({ workspace_root: trimmed });
+      await reload();
+      setMsg("工作目录已更新");
+    } catch (e) {
+      setMsg(String(e));
+    }
+  };
+
+  const pickWorkspaceFolder = async () => {
+    if (window.orionDesktop?.pickFolder) {
+      const folder = await window.orionDesktop.pickFolder();
+      if (folder) await saveWorkspace(folder);
+      return;
+    }
+    const manual = window.prompt("输入 workspace 文件夹路径", workspaceRoot);
+    if (manual?.trim()) await saveWorkspace(manual.trim());
+  };
 
   const save = async () => {
     const body: Record<string, unknown> = {};
@@ -210,19 +243,69 @@ export function SettingsPage() {
   };
 
   return (
-    <Page title="API 配置">
+    <Page title="API 配置" subtitle="模型密钥、工作目录与 Agent 行为偏好。">
       <p className="text-sm text-muted mb-4">
         配置 LLM 提供商 API Key、默认模型与自定义模型。保存后会写入{" "}
         <code className="text-xs">.agent/settings.json</code> 并同步到项目根目录{" "}
         <code className="text-xs">.env</code>，供 CLI 与外部工具使用。
       </p>
-      <div className="max-w-2xl space-y-4 pr-1 pb-4">
+      <div className="max-w-2xl space-y-6 pr-1 pb-4">
+        <section className="card p-4 space-y-3">
+          <h3 className="text-sm font-medium">工作目录</h3>
+          <p className="text-xs text-muted">
+            Agent 读写文件、技能与记忆的根目录。切换后建议新建任务。
+          </p>
+          <label className="block text-sm">
+            <FieldLabel>当前路径</FieldLabel>
+            <input
+              className="input mt-1 font-mono text-xs"
+              value={workspaceInput}
+              onChange={(e) => setWorkspaceInput(e.target.value)}
+              placeholder="D:\projects\my-app"
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-sm flex items-center gap-1" onClick={() => void pickWorkspaceFolder()}>
+              <FolderOpen className="w-3.5 h-3.5" /> 选择文件夹
+            </button>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={() => void saveWorkspace(workspaceInput)}
+              disabled={!workspaceInput.trim() || workspaceInput.trim() === workspaceRoot}
+            >
+              应用路径
+            </button>
+          </div>
+          {recentWorkspaces.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-xs text-muted">最近使用</div>
+              {recentWorkspaces.map((path) => (
+                <button
+                  key={path}
+                  type="button"
+                  className={`block w-full text-left text-xs font-mono truncate px-2 py-1.5 rounded-control border transition-colors ${
+                    path === workspaceRoot
+                      ? "item-selected"
+                      : "border border-border hover:bg-card-elevated text-foreground-muted"
+                  }`}
+                  title={path}
+                  onClick={() => void saveWorkspace(path)}
+                >
+                  {path}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div className="space-y-4">
         {PROVIDERS.map((p) => {
           const status = keys[p.id];
           return (
             <div key={p.id} className="space-y-2">
               {status?.configured && (
-                <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                <p className="status-banner status-banner-success">
                   {p.label} 已配置：{status.masked}
                 </p>
               )}
@@ -265,7 +348,7 @@ export function SettingsPage() {
           />
         </label>
 
-        <div className="space-y-3 border border-border rounded-lg p-4 bg-card-elevated">
+        <div className="space-y-3 rounded-control bg-card-elevated p-4 border-0 shadow-float">
           <p className="text-sm font-medium">Agent 行为</p>
           <label className="flex items-center gap-2 text-sm">
             <input
@@ -326,7 +409,7 @@ export function SettingsPage() {
               <button
                 key={preset.title}
                 type="button"
-                className="text-xs px-2.5 py-1 rounded-full border border-border hover:bg-border/30"
+                className="text-xs px-2.5 py-1 rounded-pill border border-border hover:bg-border/30"
                 onClick={() => applyPreset(preset)}
               >
                 {preset.title}
@@ -334,7 +417,7 @@ export function SettingsPage() {
             ))}
           </div>
 
-          <div className="space-y-2 border border-border rounded-lg p-3 bg-card-elevated">
+          <div className="space-y-2 rounded-control bg-card-elevated p-3 border-0">
             <input
               className="input"
               placeholder="显示名称（可选）"
@@ -366,7 +449,7 @@ export function SettingsPage() {
           </div>
 
           {customModels.length > 0 && (
-            <ul className="border border-border rounded-lg divide-y divide-border">
+            <ul className="rounded-control divide-y divide-border border-0 bg-card-elevated">
               {customModels.map((item) => (
                 <li key={item.model} className="px-3 py-2 text-sm space-y-1">
                   <div className="flex items-start justify-between gap-2">
@@ -396,15 +479,16 @@ export function SettingsPage() {
         </button>
         {msg && <p className="text-sm text-muted">{msg}</p>}
         {testResults.length > 0 && (
-          <ul className="text-sm space-y-1 border border-border rounded-lg p-3">
+          <ul className="text-sm space-y-1 rounded-control p-3 bg-card-elevated border-0">
             {testResults.map((line) => (
-              <li key={line.model} className={line.ok ? "text-emerald-700" : "text-red-700"}>
+              <li key={line.model} className={line.ok ? "text-accent" : "text-red-300"}>
                 {line.ok ? "✓" : "✗"} {line.model}
                 <span className="text-xs text-muted ml-2">{line.detail}</span>
               </li>
             ))}
           </ul>
         )}
+        </div>
       </div>
     </Page>
   );

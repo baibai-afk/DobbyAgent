@@ -1,6 +1,17 @@
 import type { AgentEvent, PausedPayload } from "../api/client";
 import type { ChatItem } from "./chatTypes";
 import { nextChatItemId } from "./chatItemId";
+
+function isInternalUserMessage(content: string): boolean {
+  const text = content.trim();
+  if (!text) return false;
+  if (text.startsWith("[Goal continuation]")) return true;
+  if (text.startsWith("Focus on the CURRENT plan step only:")) return true;
+  if (text.includes('Continue remaining work. Call update_goal(status="complete")')) return true;
+  if (text.includes("Continue the task using tools until it is fully complete.")) return true;
+  return false;
+}
+
 export function sessionDetailToChatItems(detail: {
   turns: Array<{ role: string; content: string; events?: AgentEvent[] }>;
 }): ChatItem[] {
@@ -9,10 +20,12 @@ export function sessionDetailToChatItems(detail: {
   for (const turn of detail.turns) {
     at += 1000;
     if (turn.role === "user") {
+      const content = String(turn.content || "");
+      if (isInternalUserMessage(content)) continue;
       items.push({
         kind: "user",
         id: nextChatItemId("user"),
-        content: String(turn.content || ""),
+        content,
         at,
       });
       continue;

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Orion Agent desktop shell (Electron + React)",
+  "author": "Orion Agent",
   "main": "electron/dist/main.js",
   "scripts": {
     "dev:api": "python -m agent.desktop.serve",
@@ -10,9 +11,11 @@
     "dev:electron": "tsc -p electron/tsconfig.json && cross-env VITE_DEV=1 SKIP_API_SPAWN=1 wait-on http-get://127.0.0.1:8770/api/health http://localhost:5173 && electron .",
     "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:ui\" \"npm:dev:electron\"",
     "build:ui": "npm run build --prefix frontend",
-    "build:electron": "tsc -p electron/tsconfig.json",
+    "build:electron": "tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/loading.html','electron/dist/loading.html')\"",
     "build": "npm run build:ui && npm run build:electron",
     "start": "electron .",
+    "predist:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-python-env.ps1",
+    "dist:win": "npm run build && electron-builder --win --publish never",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder"
   },

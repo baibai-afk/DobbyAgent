@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Pin, RefreshCw, X } from "lucide-react";
+import { ExternalLink, Pin, X } from "lucide-react";
 import { usePreview } from "../context/PreviewContext";
 import { PlanPreview } from "./PlanPreview";
 import { TextFilePreview } from "./TextFilePreview";
+import { BinaryFilePreview } from "./BinaryFilePreview";
 import { WebPreview } from "./WebPreview";
 
 const PINNABLE_KINDS = new Set(["file", "plan", "url"]);
@@ -33,7 +34,6 @@ export function PreviewPanel() {
     loading,
     error,
     close,
-    refresh,
     previewPinned,
     togglePreviewPinned,
   } = usePreview();
@@ -117,7 +117,7 @@ export function PreviewPanel() {
 
   return (
     <aside
-      className="relative shrink-0 flex flex-col border-l border-border bg-card h-full min-h-0 self-stretch"
+      className="preview-panel min-h-0 self-stretch"
       style={{ width: panelWidth }}
     >
       <div
@@ -135,9 +135,9 @@ export function PreviewPanel() {
           beginResize(event.touches[0].clientX);
         }}
       >
-        <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border transition-colors group-hover:bg-accent group-active:bg-accent" />
+        <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-state-active/50 group-active:bg-state-active" />
       </div>
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-border shrink-0">
+      <div className="preview-panel-header">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium truncate" title={title}>
             {title}
@@ -148,11 +148,6 @@ export function PreviewPanel() {
             </div>
           )}
         </div>
-        {target.kind === "file" && (
-          <button type="button" className="icon-btn" title="刷新" onClick={refresh} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        )}
         {target.kind === "url" && (
           <button type="button" className="icon-btn" title="在浏览器打开" onClick={openExternal}>
             <ExternalLink className="w-4 h-4" />
@@ -177,7 +172,7 @@ export function PreviewPanel() {
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-hidden">
+      <div className="preview-panel-body overflow-hidden !py-0 !px-0">
         {target.kind === "plan" && (
           <PlanPreview
             reasoning={target.reasoning}
@@ -189,16 +184,25 @@ export function PreviewPanel() {
           <div className="p-4 text-sm text-muted">加载中…</div>
         )}
         {error && (
-          <div className="p-4 text-sm text-red-600 whitespace-pre-wrap">{error}</div>
+          <div className="p-4 text-sm text-red-300 whitespace-pre-wrap">{error}</div>
         )}
         {target.kind === "url" && !error && <WebPreview url={target.url} />}
         {target.kind === "file" && fileData?.kind === "text" && (
-          <TextFilePreview content={fileData.content || ""} truncated={fileData.truncated} />
+          <TextFilePreview
+            content={fileData.content || ""}
+            truncated={fileData.truncated}
+            filename={fileData.filename}
+          />
         )}
-        {target.kind === "file" && fileData?.kind === "binary" && fileData.data_url && (
-          <div className="h-full flex items-center justify-center p-4 overflow-auto">
-            <img src={fileData.data_url} alt={fileData.filename} className="max-w-full max-h-full object-contain" />
-          </div>
+        {target.kind === "file" && fileData?.kind === "binary" && (
+          <BinaryFilePreview
+            filename={fileData.filename}
+            path={fileData.path}
+            size={fileData.size}
+            mime={fileData.mime}
+            previewable={fileData.previewable !== false}
+            dataUrl={fileData.data_url}
+          />
         )}
       </div>
     </aside>

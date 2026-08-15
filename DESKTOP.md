@@ -35,12 +35,41 @@ agent desktop url
 
 ## Production build
 
+### Windows installer
+
+Requirements: **Python 3.11+**, **Node.js 18+**, internet (first-time npm/pip download).
+
+Double-click **`pack.bat`** in the repository root, or:
+
 ```bash
-npm run build
-npm run dist
+npm install
+npm install --prefix frontend
+pack.bat
 ```
 
-Requires Python agent installed on the machine; Electron spawns `.venv/Scripts/python -m agent.desktop.serve` on launch.
+Output in **`release/`**:
+
+| File | Description |
+|------|-------------|
+| `Orion Agent-Setup-0.1.0.exe` | NSIS installer (choose install dir, Start Menu + desktop shortcuts) |
+
+The installer bundles a private Python runtime (`python-env` in resources). No separate Python install required for end users.
+
+### Dev / manual build
+
+```bash
+npm run build
+powershell -File scripts/build-python-env.ps1
+npm run dist:win
+```
+
+Unpacked app only (for debugging layout):
+
+```bash
+npm run pack
+```
+
+Legacy note: running `electron .` after `npm run build` still uses repo `.venv` if present.
 
 ## Sidebar features
 

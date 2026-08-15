@@ -938,18 +938,15 @@ class AgentLoop:
                 mem.record_event(status)
                 yield status
                 return False
-            if _should_finalize_task(mem):
-                final_event = AgentEvent(
-                    type="final",
-                    content=_final_content(mem, executed.result.output),
-                    metadata={"step": step, "via": "finish_task"},
-                )
-                mem.record_event(final_event)
-                yield final_event
-                return False
-            if not self.subagent_mode and (yield from _goal_auto_resume(mem, self.registry, finish_called=True)):
-                mem.resume_step = step + 1
-                return False
+            final_event = _finalize_finish_task(
+                mem,
+                step,
+                executed.result.output,
+                subagent_mode=self.subagent_mode,
+            )
+            mem.record_event(final_event)
+            yield final_event
+            return False
 
         if single_finish:
             return False
@@ -1159,11 +1156,12 @@ class AgentLoop:
                     )
                     mem.record_event(status)
                     yield status
-                elif _should_finalize_task(mem):
-                    final_event = AgentEvent(
-                        type="final",
-                        content=_final_content(mem, executed.result.output),
-                        metadata={"step": step, "via": "finish_task"},
+                else:
+                    final_event = _finalize_finish_task(
+                        mem,
+                        step,
+                        executed.result.output,
+                        subagent_mode=self.subagent_mode,
                     )
                     mem.record_event(final_event)
                     yield final_event
@@ -1725,6 +1723,27 @@ def _build_step_reflection(llm: LLMClient, *, step: int, failures: list[str]) ->
         except RuntimeError:
             pass
     return prompt
+
+
+def _finalize_finish_task(
+    mem: TaskMemory,
+    step: int,
+    summary: str,
+    *,
+    subagent_mode: bool,
+) -> AgentEvent:
+    """Emit one final answer for finish_task; auto-complete an active session goal."""
+    if not subagent_mode:
+        goal = mem.session_goal
+        if goal is not None and goal.state == GoalState.Active and not goal.complete_requested:
+            from agent.goal.service import GoalService
+
+            GoalService(goal).mark_complete()
+    return AgentEvent(
+        type="final",
+        content=_final_content(mem, summary),
+        metadata={"step": step, "via": "finish_task"},
+    )
 
 
 def _should_finalize_task(mem: TaskMemory) -> bool:

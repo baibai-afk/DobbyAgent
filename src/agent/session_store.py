@@ -10,7 +10,7 @@ from typing import Any, Iterator
 
 from agent.config import get_settings
 from agent.goal.store import deserialize_goal, serialize_goal
-from agent.memory import AgentEvent, PendingInteraction, TaskMemory, is_placeholder_title
+from agent.memory import AgentEvent, PendingInteraction, TaskMemory, is_internal_user_message, is_placeholder_title
 from agent.ingest.inbox import Attachment
 from agent.reasoning.plan import PlanNode
 
@@ -365,6 +365,29 @@ def delete_session(session_id: str) -> None:
         conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
 
+def update_session_title(session_id: str, title: str) -> None:
+    clean = title.strip()[:80]
+    if not clean:
+        raise ValueError("title is required")
+    init_db()
+    now = time.time()
+    with _db() as conn:
+        cur = conn.execute(
+            "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+            (clean, now, session_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"Session not found: {session_id}")
+    try:
+        from agent.desktop.chat import get_runtime
+
+        runtime = get_runtime(session_id)
+        if runtime is not None:
+            runtime.memory.title = clean
+    except ImportError:
+        pass
+
+
 def load_session(session_id: str) -> TaskMemory | None:
     init_db()
     with _db() as conn:
@@ -592,10 +615,10 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
     if user_messages and len(agent_event_groups) > len(user_messages):
         tail = agent_event_groups[len(user_messages) - 1 :]
         agent_event_groups = agent_event_groups[: len(user_messages) - 1]
-        merged: list[AgentEvent] = []
+        merged_tail: list[AgentEvent] = []
         for group in tail:
-            merged.extend(group)
-        agent_event_groups.append(merged)
+            merged_tail.extend(group)
+        agent_event_groups.append(merged_tail)
 
     if user_messages and not agent_event_groups and memory.events:
         agent_event_groups = [[] for _ in range(max(0, len(user_messages) - 1))]
@@ -617,22 +640,46 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
             or next((e.content for e in reversed(group) if e.type == "interrupted"), None)
         )
 
+    def _agent_turn_from_groups(groups: list[list[AgentEvent]]) -> dict[str, Any] | None:
+        merged: list[AgentEvent] = []
+        for group in groups:
+            merged.extend(group)
+        if not merged:
+            return None
+        return {
+            "role": "agent",
+            "content": _answer_from_group(merged),
+            "events": [
+                {"type": e.type, "content": e.content, "metadata": e.metadata}
+                for e in merged
+                if e.type != "final"
+            ],
+        }
+
+    accumulated_groups: list[list[AgentEvent]] = []
+    visible_user_turns = 0
+
+    def _flush_agent_turn() -> None:
+        nonlocal accumulated_groups
+        agent_turn = _agent_turn_from_groups(accumulated_groups)
+        accumulated_groups = []
+        if agent_turn is not None:
+            turns.append(agent_turn)
+
     for i, user_text in enumerate(user_messages):
+        group = agent_event_groups[i] if i < len(agent_event_groups) else None
+        if is_internal_user_message(str(user_text)):
+            if group:
+                accumulated_groups.append(group)
+            continue
+
+        _flush_agent_turn()
         turns.append({"role": "user", "content": user_text})
-        if i < len(agent_event_groups):
-            group = agent_event_groups[i]
-            answer = _answer_from_group(group)
-            turns.append(
-                {
-                    "role": "agent",
-                    "content": answer,
-                    "events": [
-                        {"type": e.type, "content": e.content, "metadata": e.metadata}
-                        for e in group
-                        if e.type != "final"
-                    ],
-                }
-            )
+        visible_user_turns += 1
+        if group:
+            accumulated_groups.append(group)
+
+    _flush_agent_turn()
 
     return {
         "session_id": session_id,
@@ -641,7 +688,7 @@ def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
         "pending": _pending_public(memory.pending),
         "attachments": [item.to_dict() for item in memory.attachments],
         "meta": {
-            "user_turns": len(user_messages),
+            "user_turns": visible_user_turns,
             "agent_groups": len(agent_event_groups),
             "event_count": len(memory.events),
         },

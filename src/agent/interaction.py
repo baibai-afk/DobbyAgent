@@ -3,7 +3,7 @@ from __future__ import annotations
 from agent.memory import PendingInteraction, TaskMemory
 
 
-def apply_approval(memory: TaskMemory, approved: bool) -> None:
+def apply_approval(memory: TaskMemory, approved: bool, *, trust_session: bool = False) -> None:
     if memory.pending is None or memory.pending.kind != "approval":
         raise ValueError("No pending approval on this session.")
     from agent.security.audit import log_approval_decision
@@ -15,6 +15,11 @@ def apply_approval(memory: TaskMemory, approved: bool) -> None:
         session_id=memory.session_id,
         run_id=memory.trace_run_id,
     )
+    if approved and trust_session and tool_name:
+        from agent.config import get_settings
+
+        if get_settings().session_trust_approvals:
+            memory.trust_tool(tool_name)
     memory.pending.approved = approved
 
 

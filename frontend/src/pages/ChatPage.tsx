@@ -16,9 +16,14 @@ import { useChatStream } from "../context/ChatStreamContext";
 import { usePreview } from "../context/PreviewContext";
 import { ApprovalModal, ChatMessageList } from "../components/ChatStream";
 import { ChatInputBar } from "../components/ChatInputBar";
+import { ChatSessionBar } from "../components/ChatSessionBar";
 import { GoalBar } from "../components/GoalBar";
+import { WorkspaceFilePanel } from "../components/WorkspaceFilePanel";
 import { PreviewPanel } from "../components/PreviewPanel";
 import { OrionPlanetHero } from "../components/OrionLogo";
+import { ChatColumn, StatusBanner } from "../components/ui";
+import { useTransientMessage } from "../lib/useTransientMessage";
+import { displaySessionTitle } from "../lib/sessionTitle";
 import {
   DEFAULT_ACTIVITY_LABEL,
   STARTUP_ACTIVITY_LABEL,
@@ -34,19 +39,8 @@ const CHIPS = [
 ];
 
 export function ChatPage() {
-  const {
-    sessionId,
-    setSessionId,
-    model,
-    setModel,
-    chatMode,
-    setChatMode,
-    planMode,
-    setPlanMode,
-    messages,
-    setMessages,
-    clearSessionMessages,
-  } = useChatContext();
+  const { sessionId, setSessionId, model, setModel, chatMode, setChatMode, planMode, setPlanMode, messages, setMessages, clearSessionMessages, bumpSessions, sessionsEpoch } =
+    useChatContext();
   const { busy, canCancel, paused, sendMessage, resumeInteraction, cancelActive, clearPaused, restorePaused } =
     useChatStream();
   const { target, setPolling, close: closePreview } = usePreview();
@@ -55,7 +49,8 @@ export function ChatPage() {
   const [customModelEntries, setCustomModelEntries] = useState<CustomModelEntry[]>([]);
   const [workspace, setWorkspace] = useState("");
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
-  const [attachMsg, setAttachMsg] = useState("");
+  const [sessionTitle, setSessionTitle] = useState("新建任务");
+  const { message: attachBanner, tone: attachTone, setMessage: setAttachMsg } = useTransientMessage();
   const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
   const [sessionGoal, setSessionGoal] = useState<SessionGoal | null>(null);
   const [goalStatus, setGoalStatus] = useState("");
@@ -73,6 +68,7 @@ export function ChatPage() {
     if (sessionId === null) {
       if (prev !== null) clearSessionMessages(null);
       setAttachments([]);
+      setSessionTitle("新建任务");
       closePreview();
       return;
     }
@@ -87,6 +83,7 @@ export function ChatPage() {
         const loaded = sessionDetailToChatItems(detail);
         setMessages(loaded.length > 0 ? loaded : []);
         setAttachments(detail.attachments || []);
+        setSessionTitle(displaySessionTitle(detail.title));
         if (!detail.running) {
           restorePaused(pendingToPaused(detail.pending));
         }
@@ -99,6 +96,19 @@ export function ChatPage() {
       cancelled = true;
     };
   }, [sessionId, clearPaused, clearSessionMessages, closePreview, restorePaused, setMessages]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    getSessionDetail(sessionId)
+      .then((detail) => {
+        if (!cancelled) setSessionTitle(displaySessionTitle(detail.title));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, sessionsEpoch]);
 
   const reloadSettings = () =>
     getSettings().then((s) => {
@@ -177,13 +187,16 @@ export function ChatPage() {
     ? workspace.replace(/\\/g, "/").split("/").filter(Boolean).pop() || workspace
     : "Workspace";
 
+  const displayModel =
+    customModelEntries.find((e) => e.model === model)?.label?.trim() || model || "未选择模型";
+
   const onWorkspaceChange = async (path: string) => {
     try {
       await patchSettings({ workspace_root: path });
       await reloadSettings();
-      setAttachMsg("Workspace 已切换，建议新建任务");
+      setAttachMsg("Workspace 已切换，建议新建任务", "success");
     } catch (e) {
-      setAttachMsg(String(e));
+      setAttachMsg(String(e), "error");
     }
   };
 
@@ -199,7 +212,7 @@ export function ChatPage() {
     if (!text || busy) return;
     const useGoalMode = chatMode === "goal";
     setInput("");
-    setAttachMsg("");
+    setAttachMsg("", "neutral");
     lastEventAtRef.current = Date.now();
     setIdleFallback(false);
     await sendMessage({
@@ -219,9 +232,9 @@ export function ChatPage() {
     try {
       const result = await detachSessionAttachment(sessionId, path);
       setAttachments(result.attachments || []);
-      setAttachMsg("已移除附件");
+      setAttachMsg("已移除附件", "success");
     } catch (e) {
-      setAttachMsg(String(e));
+      setAttachMsg(String(e), "error");
     }
   };
 
@@ -232,8 +245,33 @@ export function ChatPage() {
   const showGoalBar = Boolean(chatMode === "goal" || goalForSession || (busy && sessionId));
 
   return (
-    <div className="flex flex-1 min-h-0 h-full overflow-hidden">
-      <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+    <div className="flex flex-1 min-h-0 h-full overflow-hidden gap-2">
+      <WorkspaceFilePanel
+        workspace={workspace}
+        sessionId={sessionId}
+        busy={busy}
+        onSessionNeeded={ensureSession}
+          onAttached={({ count }) => {
+            setAttachMsg(`已附加 ${count} 个文件`, "success");
+            if (sessionId) {
+              void getSessionDetail(sessionId).then((d) => setAttachments(d.attachments || []));
+            }
+          }}
+      />
+
+      <div className="chat-panel flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
+        <ChatSessionBar
+          title={sessionTitle}
+          sessionId={sessionId}
+          workspaceLabel={workspaceLabel}
+          modelLabel={displayModel}
+          busy={busy}
+          onTitleSaved={(t) => {
+            setSessionTitle(displaySessionTitle(t));
+            bumpSessions();
+          }}
+        />
+
         {showGoalBar && (
           <GoalBar
             goal={goalForSession}
@@ -249,22 +287,27 @@ export function ChatPage() {
 
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {empty ? (
-            <div className="flex-1 flex flex-col items-center justify-center px-8 overflow-y-auto min-h-0">
-              <OrionPlanetHero className="mb-6 opacity-90" />
-              <h1 className="text-2xl font-semibold mb-2 text-foreground">连接一切，无所不能</h1>
-              <p className="text-muted text-sm mb-8">Orion Agent 桌面助手</p>
+            <div className="flex-1 flex flex-col overflow-y-auto min-h-0">
+              <ChatColumn className="flex flex-col items-center justify-center flex-1 py-12">
+              <div className="relative mb-8">
+                <div className="absolute inset-0 blur-3xl bg-accent/10 rounded-full scale-150" aria-hidden />
+                <OrionPlanetHero className="relative opacity-95" />
+              </div>
+              <h1 className="text-2xl font-semibold mb-2 text-foreground tracking-tight">连接一切，无所不能</h1>
+              <p className="text-muted text-sm mb-8">Orion Agent 桌面助手 · 从下方输入或选择示例开始</p>
 
-              <div className="flex flex-wrap gap-2 justify-center max-w-2xl mb-8">
+              <div className="flex flex-wrap gap-2 justify-center max-w-2xl">
                 {CHIPS.map((c) => (
                   <button
                     key={c}
                     onClick={() => setInput(c)}
-                    className="px-3 py-1.5 text-sm rounded-full border border-border bg-card hover:bg-card-elevated text-foreground-muted hover:text-foreground transition-colors"
+                    className="hero-chip"
                   >
                     {c}
                   </button>
                 ))}
               </div>
+              </ChatColumn>
             </div>
           ) : (
             <ChatMessageList
@@ -282,8 +325,10 @@ export function ChatPage() {
           disabled={busy}
         />
 
-        {attachMsg && (
-          <div className="px-4 py-1 text-xs text-muted text-center shrink-0">{attachMsg}</div>
+        {attachBanner && (
+          <ChatColumn className="py-1 shrink-0">
+            <StatusBanner message={attachBanner} tone={attachTone} />
+          </ChatColumn>
         )}
 
         <ChatInputBar
@@ -309,7 +354,7 @@ export function ChatPage() {
           sessionId={sessionId}
           onSessionNeeded={ensureSession}
           onAttach={({ count, attachments: added }) => {
-            setAttachMsg(`已附加 ${count} 个文件`);
+            setAttachMsg(`已附加 ${count} 个文件`, "success");
             if (added.length) {
               setAttachments((prev) => {
                 const merged = [...prev];
@@ -323,6 +368,7 @@ export function ChatPage() {
             }
           }}
           compact={previewOpen}
+          showInlineActivity={empty || previewOpen}
         />
       </div>
 
@@ -331,7 +377,9 @@ export function ChatPage() {
       {paused && (
         <ApprovalModal
           paused={paused}
-          onApprove={(ok) => void resumeInteraction({ approved: ok, sessionId, reloadGoal })}
+          onApprove={(ok, dontAskAgain) =>
+            void resumeInteraction({ approved: ok, trustTool: dontAskAgain, sessionId, reloadGoal })
+          }
           onDeny={() => void resumeInteraction({ approved: false, sessionId, reloadGoal })}
           onAnswer={(answer) => void resumeInteraction({ answer, sessionId, reloadGoal })}
         />
