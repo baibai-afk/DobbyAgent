@@ -92,6 +92,8 @@ extend-exclude = [
     ".workbuddy",
     # Unrelated scratch project that lives inside the workspace; not part of the agent.
     "dungeon_of_knowledge",
+    # Standalone tool projects (own lint standards); not part of the agent package.
+    "tools",
 ]
 
 [tool.ruff.lint]

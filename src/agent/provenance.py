@@ -222,7 +222,7 @@ def audit_deliverables(
     # Identifier pass: only meaningful when the corpus actually holds ids; a
     # writing task with no retrieved data would flag every cited link.
     if len(observed) >= MIN_IDENTIFIERS:
-        for key, body in targets:
+        for _, body in targets:
             ids = identifiers_in(body)
             if len(ids) < MIN_IDENTIFIERS:
                 continue

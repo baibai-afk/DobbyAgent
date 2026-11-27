@@ -23,12 +23,12 @@ from __future__ import annotations
 import argparse
 import compileall
 import hashlib
-import json
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 PROJECT = Path(__file__).resolve().parent.parent
 INSTALL_ROOT = Path(
@@ -37,7 +37,7 @@ INSTALL_ROOT = Path(
 BACKUP_ROOT = PROJECT / "release" / ".installed-sync-backup"
 
 
-def fail(message: str) -> "NoReturn":  # type: ignore[valid-type]
+def fail(message: str) -> NoReturn:
     print(f"[sync] ERROR: {message}", file=sys.stderr)
     sys.exit(1)
 
