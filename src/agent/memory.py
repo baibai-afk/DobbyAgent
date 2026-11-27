@@ -9,11 +9,8 @@ from agent.ingest.inbox import Attachment
 
 if TYPE_CHECKING:
     from agent.multi.bus import AgentMessageBus
-    from agent.reasoning.plan import PlanNode
-    from collections.abc import Callable
 
     from agent.goal.models import SessionGoal
-    from agent.tool_runner import ApprovalCallback
 
 AgentEventType = Literal[
     "thought",
@@ -59,6 +56,7 @@ PLACEHOLDER_TITLES = frozenset({
     "new chat",
     "untitled",
     "新建任务",
+    "新任务",
     "新对话",
     "未命名",
 })
@@ -79,25 +77,47 @@ def title_from_user_text(content: str, *, max_len: int = 40) -> str | None:
     return text[: max_len - 1] + "…"
 
 
+# Marker for agent-injected user turns (nudges, gate instructions). Structural, so newly
+# added nudges are hidden from the UI history without touching the text sniffing below.
+INTERNAL_TURN_PREFIX = "[agent-internal] "
+
+
 def is_internal_user_message(content: str | None) -> bool:
     """True for agent-injected user turns (goal/plan nudges) — hide in UI history."""
     text = (content or "").strip()
     if not text:
         return False
+    if text.startswith(INTERNAL_TURN_PREFIX.strip()):
+        return True
     if text.startswith("[Goal continuation]"):
         return True
     if text.startswith("Focus on the CURRENT plan step only:"):
         return True
+    if text.startswith("Consider delegating with sub-agents:") or text.startswith(
+        "建议用子 Agent 分工："
+    ):
+        return True
     if "Continue remaining work. Call update_goal(status=\"complete\")" in text:
         return True
     if "Continue the task using tools until it is fully complete." in text:
+        return True
+    if "but never verified the result" in text:
+        return True
+    if "but the verification run reported failures" in text:
+        return True
+    if "Verification was run for the changes in" in text:
+        return True
+    if text.startswith("[stuck]") or text.startswith("[卡住]"):
+        return True
+    # Legacy sessions: review/gate nudges were stored without the marker.
+    if text.startswith("An independent review of ") and "found problems before delivery" in text:
         return True
     return False
 
 
 @dataclass
 class PendingInteraction:
-    kind: Literal["approval", "ask_user", "skill_proposal"]
+    kind: Literal["approval", "ask_user", "skill_proposal", "step_limit"]
     tool_call: dict[str, Any]
     step: int
     assistant_content: str | None = None
@@ -122,7 +142,13 @@ class TaskMemory:
     plan_nodes: list[Any] = field(default_factory=list)
     plan_reasoning: str = ""
     plan_total_steps: int = 0
+    plan_deferred: bool = False
+    plan_mode_turn: bool = False
     consecutive_thought_only_steps: int = 0
+    # --- Stuck detection (see agent.loop._maybe_report_stuck) ---
+    stuck_steps: int = 0
+    stuck_reports: int = 0
+    stuck_aborted: bool = False
     last_step_tool_names: list[str] = field(default_factory=list)
     reflection_snippet: str = ""
     last_observation: str = ""
@@ -151,6 +177,27 @@ class TaskMemory:
     subagent_event_sink: Any = None
     tool_output_sink: Any = None
     trusted_tools: set[str] = field(default_factory=set)
+    trust_non_whitelist_commands: bool = False
+    read_file_paths: set[str] = field(default_factory=set)
+    # --- Delivery evidence (see agent.delivery) ---
+    files_changed: set[str] = field(default_factory=set)
+    # --- Pre-edit snapshots for undo (see agent.file_snapshots) ---
+    file_snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    verification_passed: bool = False
+    verification_attempted: bool = False
+    verification_detail: str = ""
+    delivery_gate_blocks: int = 0
+    delivery_gate_ran_auto_verify: bool = False
+    delivery_gate_reviewed: bool = False
+    # Provenance audit (fabricated ids/URLs) blocks at most once; the second
+    # attempt ships with a system-generated caveat instead of looping forever.
+    provenance_blocked: bool = False
+    # Machine-generated summary of the last provenance audit ("3 of 12 ids in
+    # a.csv untraced"), handed to the delivery reviewer as hard evidence.
+    provenance_summary: str = ""
+    budget_warned: bool = False
+    budget_downgraded: bool = False
+    budget_stopped: bool = False
     browser_session_id: str | None = None
     cancel_event: Any = None
     trace_run_id: str | None = None
@@ -161,7 +208,10 @@ class TaskMemory:
     last_recall_goal: str = ""
     recall_context_cache: str = ""
     prompt_profile: str | None = None
+    client_context: dict[str, Any] | None = None
+    client_locale: str = "en"
     output_format: str | None = None
+    execution_profile: Any | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     llm_view: list[dict[str, Any]] | None = None
@@ -172,6 +222,11 @@ class TaskMemory:
         with self._lock:
             self.events.append(event)
             self._compact_events_locked()
+        # Structured JSONL mirror for run diagnostics (fire-and-forget).
+        if self.session_id and not getattr(self, "_run_log_muted", False):
+            from agent.run_log import record_event as _log_event
+
+            _log_event(self.session_id, event)
 
     def record_events(self, events: list[AgentEvent]) -> None:
         if not events:
@@ -184,6 +239,52 @@ class TaskMemory:
         if not tool_name:
             return
         self.trusted_tools.add(tool_name)
+
+    @staticmethod
+    def normalize_file_path(path: str) -> str:
+        return path.replace("\\", "/").strip().lstrip("./")
+
+    def mark_file_read(self, path: str) -> None:
+        normalized = self.normalize_file_path(path)
+        if normalized:
+            self.read_file_paths.add(normalized)
+
+    def mark_file_changed(self, path: str) -> None:
+        normalized = self.normalize_file_path(path)
+        if normalized:
+            self.files_changed.add(normalized)
+
+    def record_file_snapshot(
+        self, path: str, *, backup_path: str | None, existed: bool
+    ) -> None:
+        normalized = self.normalize_file_path(path)
+        if not normalized:
+            return
+        self.file_snapshots[normalized] = {
+            "backup": backup_path,
+            "existed": bool(existed),
+        }
+
+    def latest_file_snapshot(self, path: str) -> dict[str, Any] | None:
+        return self.file_snapshots.get(self.normalize_file_path(path))
+
+    def drop_file_snapshot(self, path: str) -> None:
+        self.file_snapshots.pop(self.normalize_file_path(path), None)
+
+    def record_verification(self, *, passed: bool, detail: str = "") -> None:
+        self.verification_attempted = True
+        if passed:
+            self.verification_passed = True
+        if detail:
+            self.verification_detail = detail[:400]
+
+    def has_unverified_changes(self) -> bool:
+        """True when files were modified this session but no verification passed."""
+        return bool(self.files_changed) and not self.verification_passed
+
+    def file_was_read(self, path: str) -> bool:
+        normalized = self.normalize_file_path(path)
+        return bool(normalized) and normalized in self.read_file_paths
 
     def emit_tool_output(self, content: str, *, tool: str = "run_command", step: int | None = None) -> None:
         if not content:
@@ -219,9 +320,17 @@ class TaskMemory:
         self.llm_view_source_len = 0
         self.llm_view_step = -1
 
-    def add_user_message(self, content: str) -> None:
-        self.messages.append({"role": "user", "content": content})
-        self.maybe_update_title_from_user(content)
+    def add_user_message(self, content: str, *, internal: bool = False) -> None:
+        """Append a user turn. ``internal`` marks agent-injected instructions.
+
+        Internal turns still reach the model (with a visible marker) but are hidden
+        from the UI conversation history — they are not something the user said.
+        """
+        text = str(content)
+        if internal and not text.startswith(INTERNAL_TURN_PREFIX):
+            text = INTERNAL_TURN_PREFIX + text
+        self.messages.append({"role": "user", "content": text})
+        self.maybe_update_title_from_user(text)
 
     def maybe_update_title_from_user(self, content: str) -> None:
         """Set session title from the first real user message when still a placeholder."""

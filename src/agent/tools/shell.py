@@ -1,6 +1,7 @@
 from __future__ import annotations
+import logging
 
-import re
+
 import subprocess
 import threading
 import time
@@ -11,25 +12,26 @@ from agent.sandbox.docker_executor import is_docker_available, run_in_container
 from agent.tools.base import Tool, ToolResult
 from agent.tools.cancel import is_cancelled
 
-DANGEROUS_PATTERNS = [
-    re.compile(r"rm\s+(-\w*\s+)*-rf\s+[/\\]", re.IGNORECASE),
-    re.compile(r"mkfs\.", re.IGNORECASE),
-    re.compile(r"dd\s+if=", re.IGNORECASE),
-    re.compile(r">\s*/dev/sd", re.IGNORECASE),
-    re.compile(r"format\s+[a-z]:", re.IGNORECASE),
-    re.compile(r"del\s+/[fq]", re.IGNORECASE),
-    re.compile(r"rmdir\s+/s", re.IGNORECASE),
-]
-
+logger = logging.getLogger(__name__)
 
 def _is_dangerous(command: str) -> bool:
-    return any(pattern.search(command) for pattern in DANGEROUS_PATTERNS)
+    """True when the command matches the hard-deny rule set."""
+    from agent.security.command_guard import scan_command
+
+    return scan_command(command) is not None
 
 
-def _validate_command(command: str) -> ToolResult | None:
-    if _is_dangerous(command):
-        return ToolResult(success=False, output="Command blocked for safety reasons.")
-    return None
+def _validate_command(command: str, *, locale: str = "en") -> ToolResult | None:
+    """Hard deny before approval. Returns a blocking result, or ``None`` to proceed."""
+    settings = get_settings()
+    if not settings.dangerous_command_block_enabled:
+        return None
+    from agent.security.command_guard import block_message, scan_command
+
+    risk = scan_command(command)
+    if risk is None:
+        return None
+    return ToolResult(success=False, output=block_message(risk, locale))
 
 
 def _emit_output(memory: Any, text: str) -> None:
@@ -59,7 +61,9 @@ class RunCommandTool(Tool):
         }
 
     def run(self, command: str, *, memory: Any = None, timeout: int | None = None, **_: Any) -> ToolResult:
-        blocked = _validate_command(command)
+        from agent.i18n.messages import locale_from_mem
+
+        blocked = _validate_command(command, locale=locale_from_mem(memory))
         if blocked:
             return blocked
 
@@ -72,6 +76,17 @@ class RunCommandTool(Tool):
             return run_in_container(command, timeout=effective_timeout, readonly=False)
 
         workspace = settings.resolve_workspace()
+        # cmd.exe cannot run bash heredocs ("此时不应有 <<"); rewrite them into
+        # temp-file redirects before failing the whole step over syntax.
+        rewrite_plan = None
+        import os
+
+        if os.name == "nt" and "<<" in command:
+            from agent.tools.heredoc import cleanup, plan_heredoc_rewrite
+
+            rewrite_plan = plan_heredoc_rewrite(command)
+            if rewrite_plan is not None:
+                command = rewrite_plan.command
         try:
             proc = subprocess.Popen(
                 command,
@@ -97,7 +112,7 @@ class RunCommandTool(Tool):
                         else:
                             _emit_output(memory, chunk)
                 except Exception:
-                    pass
+                    logger.debug("_read_stream suppressed exception", exc_info=True)
 
             out_thread = threading.Thread(
                 target=_read_stream, args=(proc.stdout, stdout_parts), daemon=True
@@ -144,3 +159,8 @@ class RunCommandTool(Tool):
             return ToolResult(success=success, output="\n".join(output_parts))
         except OSError as exc:
             return ToolResult(success=False, output=f"Failed to run command: {exc}")
+        finally:
+            if rewrite_plan is not None:
+                from agent.tools.heredoc import cleanup
+
+                cleanup(rewrite_plan)

@@ -1,5 +1,9 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+from agent import session_store
 from agent.memory import AgentEvent, TaskMemory
 from agent.session_store import (
     create_session,
@@ -13,12 +17,25 @@ from agent.session_store import (
 
 
 class TestEmptySessionGuard(unittest.TestCase):
-    def setUp(self) -> None:
-        from agent.config import get_settings
+    """Runs against a throwaway database.
 
+    This class asserts on the *whole* session list (``list_sessions() == []``),
+    so it used to truncate the shared ``<workspace>/.agent/sessions.db`` in
+    ``setUp`` — which wiped the developer's real session history on every test
+    run.  Pointing the store at a temp file keeps the assertions deterministic
+    without touching the real database.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self._tmp.name) / "sessions.db"
+        self._patcher = patch.object(session_store, "_db_path", lambda: self.db)
+        self._patcher.start()
         init_db()
-        with __import__("agent.session_store", fromlist=["_db"])._db() as conn:
-            conn.execute("DELETE FROM sessions")
+
+    def tearDown(self) -> None:
+        self._patcher.stop()
+        self._tmp.cleanup()
 
     def test_session_has_content_requires_user_message(self) -> None:
         memory = TaskMemory(session_id="s1")
@@ -42,7 +59,11 @@ class TestEmptySessionGuard(unittest.TestCase):
 
     def test_purge_empty_sessions(self) -> None:
         sid = create_session("orphan")
-        removed = purge_empty_sessions()
+        # Fresh empty drafts survive briefly so Desktop can reopen them after refresh.
+        self.assertEqual(purge_empty_sessions(), 0)
+        self.assertIsNotNone(load_session(sid))
+        # Past the grace window an empty session is removed.
+        removed = purge_empty_sessions(grace_seconds=0.0)
         self.assertGreaterEqual(removed, 1)
         self.assertIsNone(load_session(sid))
 

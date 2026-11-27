@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from typing import Any
 
-from agent.output.formats import diagrams_dir, render_mermaid
+from agent.output.formats import render_mermaid
 
 OUTPUT_FORMATS = frozenset({"markdown", "json", "mindmap", "table", "auto"})
 CONCRETE_OUTPUT_FORMATS = frozenset({"markdown", "json", "mindmap", "table"})
@@ -76,13 +75,20 @@ def format_structured(data: dict[str, Any], *, fmt: str) -> str:
 
 def output_format_prompt_hint(fmt: str, *, strict: bool = False) -> str:
     normalized = (fmt or "markdown").strip().lower()
-    if normalized in {"", "markdown", "auto"}:
-        if normalized == "auto":
-            return (
-                "\nFinal answer format: respond naturally; output will be auto-detected "
-                "(JSON, table, mindmap, or markdown).\n"
-            )
-        return ""
+    if normalized in {"", "markdown"}:
+        hint = (
+            "\nFinal answer format: markdown. Lead with the result or decision, then supporting "
+            "detail. Keep it scannable — short paragraphs, bullets when listing, fenced code blocks "
+            "for code. Do not restate the question or paste raw tool output.\n"
+        )
+        if strict:
+            hint += "Keep the reply tight; no extra commentary beyond what was asked.\n"
+        return hint
+    if normalized == "auto":
+        return (
+            "\nFinal answer format: respond naturally; output will be auto-detected "
+            "(JSON, table, mindmap, or markdown).\n"
+        )
     fmt = normalize_output_format(normalized)
     base = f"\nFinal answer format: respond with {fmt.upper()} when calling finish_task / FINAL_ANSWER."
     if fmt == "json":

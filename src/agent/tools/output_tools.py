@@ -81,6 +81,6 @@ class FormatOutputTool(Tool):
     def run(self, text: str, format: str, title: str = "", **_: Any) -> ToolResult:
         try:
             result = format_final_answer(text, fmt=format, title=title)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surfaced to caller
             return ToolResult(success=False, output=str(exc))
         return ToolResult(success=True, output=result)
