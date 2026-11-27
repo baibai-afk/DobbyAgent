@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from agent.config import get_settings
 from agent.skills.init import init_skill as create_skill_template
 from agent.skills.registry import get_skill_registry
 

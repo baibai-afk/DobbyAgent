@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import threading
 import unittest
@@ -20,10 +21,25 @@ class TestScheduleDaemon(unittest.TestCase):
         daemon_mod.stop_embedded_schedule_daemon()
         reset_settings()
 
-    def test_skips_embed_under_pytest(self) -> None:
+    def test_skips_embed_when_disabled(self) -> None:
+        # The assertion must stay inside the patch: schedule_daemon_status()
+        # also calls _should_embed(), so asserting outside would test the real
+        # implementation and silently depend on the runner being pytest.
         with patch.object(daemon_mod, "_should_embed", return_value=False):
             self.assertFalse(daemon_mod.start_embedded_schedule_daemon())
-        self.assertEqual(daemon_mod.schedule_daemon_status(), "disabled")
+            self.assertEqual(daemon_mod.schedule_daemon_status(), "disabled")
+
+    def test_pytest_env_disables_embed(self) -> None:
+        # Explicitly control the env var instead of relying on the test runner
+        # (unittest does not set PYTEST_CURRENT_TEST).
+        settings = Settings(schedule_enabled=True, schedule_embed_in_desktop=True)
+        with patch("agent.desktop.schedule_daemon.get_settings", return_value=settings):
+            with patch.dict(os.environ, {"PYTEST_CURRENT_TEST": "tests/x.py::t (call)"}):
+                self.assertFalse(daemon_mod._should_embed())
+                self.assertEqual(daemon_mod.schedule_daemon_status(), "disabled")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PYTEST_CURRENT_TEST", None)
+                self.assertTrue(daemon_mod._should_embed())
 
     def test_disabled_when_schedule_off(self) -> None:
         settings = Settings(schedule_enabled=False, schedule_embed_in_desktop=True)

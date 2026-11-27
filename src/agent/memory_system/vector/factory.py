@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
 
 from agent.config import get_settings
 from agent.memory_system.vector.base import VectorStore
@@ -57,7 +56,7 @@ def get_vector_store(*, force_refresh: bool = False) -> VectorStore:
 
     try:
         store = factory()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logged
         logger.warning("Failed to init vector backend %r: %s; falling back to sqlite", backend, exc)
         store = SqliteVectorStore()
 

@@ -1,14 +1,18 @@
 from __future__ import annotations
+import logging
+
 
 import base64
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from agent.browser.errors import BrowserSessionError
 from agent.browser.session import BrowserSession, new_screenshot_path
-from agent.browser.snapshot import collect_interactive_elements, format_interactive_snapshot
+from agent.browser.snapshot import build_page_snapshot
 from agent.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _SCREENSHOT_MIN_INTERVAL_S = 0.8
 WaitUntil = Literal["domcontentloaded", "load", "networkidle"]
@@ -30,17 +34,17 @@ def sync_page_state(session: BrowserSession, *, capture_screenshot: bool = True)
                 session.last_screenshot_b64 = base64.b64encode(png).decode("ascii")
                 session.last_screenshot_at = now
     except Exception:
-        pass
+        logger.debug("sync_page_state suppressed exception", exc_info=True)
 
 
 def _settle_page(session: BrowserSession) -> None:
     try:
         session.page.wait_for_load_state("networkidle", timeout=5_000)
-    except Exception:
+    except Exception:  # noqa: BLE001 - logged
         try:
             session.page.wait_for_load_state("load", timeout=3_000)
         except Exception:
-            pass
+            logger.debug("_settle_page suppressed exception", exc_info=True)
 
 
 def navigate(
@@ -148,13 +152,7 @@ def press_key(
 def page_snapshot(session: BrowserSession, *, max_items: int = 40) -> str:
     try:
         sync_page_state(session, capture_screenshot=False)
-        elements = collect_interactive_elements(session.page, max_items=max_items)
-        return format_interactive_snapshot(
-            url=session.page.url,
-            title=session.page.title(),
-            elements=elements,
-            max_lines=max_items,
-        )
+        return build_page_snapshot(session.page, max_items=max_items, max_lines=max_items)
     except Exception as exc:
         raise BrowserSessionError(f"Snapshot failed: {exc}") from exc
 
@@ -178,8 +176,7 @@ def extract_text(session: BrowserSession, max_chars: int = 8000, *, include_snap
         body = session.page.inner_text("body")
         parts = [f"URL: {url}", f"Title: {title}", ""]
         if include_snapshot:
-            elements = collect_interactive_elements(session.page, max_items=25)
-            parts.append(format_interactive_snapshot(url=url, title=title, elements=elements, max_lines=25))
+            parts.append(build_page_snapshot(session.page, max_items=25, max_lines=25))
             parts.append("")
         parts.append(body)
         text = "\n".join(parts)
@@ -260,3 +257,117 @@ def type_text_global(session: BrowserSession, text: str) -> str:
         return "Typed text into focused element"
     except Exception as exc:
         raise BrowserSessionError(f"Type failed: {exc}") from exc
+
+
+def hover(session: BrowserSession, selector: str, *, wait: bool = True) -> str:
+    settings = get_settings()
+    try:
+        locator = session.page.locator(selector).first
+        if wait:
+            locator.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+        locator.hover(timeout=settings.browser_timeout_ms)
+        sync_page_state(session, capture_screenshot=True)
+        return f"Hovered: {selector}"
+    except Exception as exc:
+        raise BrowserSessionError(f"Hover failed on '{selector}': {exc}") from exc
+
+
+def select_option(
+    session: BrowserSession,
+    selector: str,
+    *,
+    value: str | None = None,
+    label: str | None = None,
+    index: int | None = None,
+    wait: bool = True,
+) -> str:
+    settings = get_settings()
+    if value is None and label is None and index is None:
+        raise BrowserSessionError("select_option requires value, label, or index")
+    try:
+        locator = session.page.locator(selector).first
+        if wait:
+            locator.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+        if value is not None:
+            locator.select_option(value=value, timeout=settings.browser_timeout_ms)
+            detail = f"value={value!r}"
+        elif label is not None:
+            locator.select_option(label=label, timeout=settings.browser_timeout_ms)
+            detail = f"label={label!r}"
+        else:
+            locator.select_option(index=index, timeout=settings.browser_timeout_ms)
+            detail = f"index={index}"
+        _settle_page(session)
+        sync_page_state(session, capture_screenshot=True)
+        return f"Selected {detail} on {selector}"
+    except Exception as exc:
+        raise BrowserSessionError(f"Select failed on '{selector}': {exc}") from exc
+
+
+def evaluate_js(
+    session: BrowserSession,
+    expression: str,
+    *,
+    arg: Any = None,
+    max_chars: int = 4000,
+) -> str:
+    try:
+        sync_page_state(session, capture_screenshot=False)
+        if arg is None:
+            result = session.page.evaluate(expression)
+        else:
+            result = session.page.evaluate(expression, arg)
+        text = repr(result)
+        if len(text) > max_chars:
+            text = text[: max_chars - 20] + "...(truncated)"
+        sync_page_state(session, capture_screenshot=True)
+        return f"Result: {text}"
+    except Exception as exc:
+        raise BrowserSessionError(f"Evaluate failed: {exc}") from exc
+
+
+def fill_form(
+    session: BrowserSession,
+    fields: list[dict[str, Any]],
+    *,
+    submit_selector: str | None = None,
+) -> str:
+    settings = get_settings()
+    if not fields:
+        raise BrowserSessionError("fields must be a non-empty list")
+    filled: list[str] = []
+    try:
+        for field in fields:
+            selector = str(field.get("selector") or "").strip()
+            if not selector:
+                continue
+            value = field.get("value")
+            if value is None:
+                value = ""
+            field_type = str(field.get("type") or "text").lower()
+            locator = session.page.locator(selector).first
+            locator.wait_for(state="visible", timeout=settings.browser_timeout_ms)
+            if field_type == "select":
+                if field.get("label") is not None:
+                    locator.select_option(label=str(field["label"]))
+                elif field.get("index") is not None:
+                    locator.select_option(index=int(field["index"]))
+                else:
+                    locator.select_option(value=str(value))
+            elif field_type == "checkbox":
+                checked = bool(value)
+                if checked:
+                    locator.check(timeout=settings.browser_timeout_ms)
+                else:
+                    locator.uncheck(timeout=settings.browser_timeout_ms)
+            else:
+                locator.fill(str(value), timeout=settings.browser_timeout_ms)
+            filled.append(selector)
+        if submit_selector:
+            session.page.locator(submit_selector).first.click(timeout=settings.browser_timeout_ms)
+            _settle_page(session)
+        sync_page_state(session, capture_screenshot=True)
+        suffix = f"; submitted via {submit_selector}" if submit_selector else ""
+        return f"Filled {len(filled)} field(s){suffix}"
+    except Exception as exc:
+        raise BrowserSessionError(f"Fill form failed: {exc}") from exc

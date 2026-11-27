@@ -96,7 +96,7 @@ def _run_idle_inference() -> dict[str, Any]:
             confidence=float(proposal.get("confidence", 0.5)),
         )
         return {"proposals_created": 1, "proposal_id": pid}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logged
         logger.warning("Idle inference failed: %s", exc)
         return {"proposals_created": 0, "reason": str(exc)}
 

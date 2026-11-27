@@ -16,7 +16,7 @@ def extract_page_content(url: str, *, timeout: float = 30.0) -> tuple[str, str]:
         errors.append("ddgs: empty content")
     except ImportError:
         errors.append("ddgs not installed")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - intentional fallback
         errors.append(f"ddgs: {exc}")
 
     try:
@@ -26,7 +26,7 @@ def extract_page_content(url: str, *, timeout: float = 30.0) -> tuple[str, str]:
         errors.append("trafilatura: empty content")
     except ImportError:
         errors.append("trafilatura not installed")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - intentional fallback
         errors.append(f"trafilatura: {exc}")
 
     try:
@@ -34,7 +34,7 @@ def extract_page_content(url: str, *, timeout: float = 30.0) -> tuple[str, str]:
         if body.strip():
             return title, body
         errors.append("httpx: empty content")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - intentional fallback
         errors.append(f"httpx: {exc}")
 
     detail = "; ".join(errors)

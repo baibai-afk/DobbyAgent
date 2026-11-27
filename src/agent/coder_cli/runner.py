@@ -10,6 +10,8 @@ from typing import Any
 
 from agent.config import get_settings
 from agent.multi.handoff import parse_handoff
+from agent.prompts.coding import CODER_CLI_GUIDELINES
+from agent.prompts.workspace_rules import load_workspace_rules_section
 from agent.tools.cancel import is_cancelled
 
 _HANDOFF_SCHEMA_HINT = (
@@ -63,9 +65,15 @@ def get_cli_version() -> str | None:
 
 
 def build_coder_prompt(task: str, context: str | None = None) -> str:
+    settings = get_settings()
+    workspace = settings.resolve_workspace()
     parts = [f"Task:\n{task.strip()}"]
     if context and context.strip():
         parts.append(f"Background:\n{context.strip()}")
+    rules = load_workspace_rules_section(workspace).strip()
+    if rules:
+        parts.append(rules)
+    parts.append(CODER_CLI_GUIDELINES.strip())
     parts.append(
         "When you finish, include a JSON handoff object (plain JSON or fenced) with fields: "
         "status, summary, files_changed, commands_run, artifacts, blockers, verify_suggestions.\n"

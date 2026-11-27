@@ -67,7 +67,7 @@ def _search_parallel(
             raise RuntimeError(
                 'Web search dependency missing. Run: pip install -e ".[web]"'
             ) from exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surfaced to caller
             return [], [f"{backend}: {exc}"]
 
     errors: list[str] = []
@@ -100,7 +100,7 @@ def _search_parallel(
                         if results:
                             return results, errors
                         errors.append(f"{backend}: no results")
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - intentional fallback
                         errors.append(f"{backend}: {exc}")
                     break
             except TimeoutError:

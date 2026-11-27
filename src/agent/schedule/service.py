@@ -70,7 +70,7 @@ class ScheduleService:
             try:
                 self._scheduler.remove_job(job_id)
             except Exception:
-                pass
+                logger.debug("reload_jobs suppressed exception", exc_info=True)
         for job in current.values():
             self._register_job(job)
 

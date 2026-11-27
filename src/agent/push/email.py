@@ -37,5 +37,5 @@ def send_email(channel: PushChannel, message: PushMessage) -> PushResult:
                 server.login(user, password)
             server.sendmail(mail_from, recipients, msg.as_string())
         return PushResult(channel.id, channel.type, True, "sent")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
         return PushResult(channel.id, channel.type, False, str(exc))

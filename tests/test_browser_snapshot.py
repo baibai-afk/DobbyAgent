@@ -28,6 +28,18 @@ class TestBrowserSnapshot(unittest.TestCase):
         self.assertIn("Example", text)
         self.assertIn("input[name='q']", text)
         self.assertIn("More info", text)
+        self.assertIn("[1]", text)
+        self.assertIn("→", text)
+
+    def test_format_with_aria_tree(self) -> None:
+        text = format_interactive_snapshot(
+            url="https://example.com",
+            title="Example",
+            elements=[],
+            aria_tree="- button Submit",
+        )
+        self.assertIn("Accessibility tree:", text)
+        self.assertIn("Submit", text)
 
 
 if __name__ == "__main__":

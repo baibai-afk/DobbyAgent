@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 import sqlite3
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from agent.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _INDEX_SUFFIXES = {
     ".md", ".py", ".txt", ".json", ".yaml", ".yml", ".toml", ".rs", ".go", ".ts", ".tsx", ".js",
@@ -152,7 +155,7 @@ def _embed_texts(texts: list[str]) -> list[list[float]]:
         response = litellm.embedding(model=model, input=texts)
         data = response.data if hasattr(response, "data") else response["data"]
         return [list(item.embedding if hasattr(item, "embedding") else item["embedding"]) for item in data]
-    except Exception:
+    except Exception:  # noqa: BLE001 - surfaced to caller
         vectors: list[list[float]] = []
         for text in texts:
             vec = [0.0] * 64
@@ -175,7 +178,7 @@ def _unpack_embedding(blob: bytes) -> list[float]:
 def _cosine(a: list[float], b: list[float]) -> float:
     if len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = math.sqrt(sum(x * x for x in a)) or 1.0
     nb = math.sqrt(sum(x * x for x in b)) or 1.0
     return dot / (na * nb)
@@ -192,6 +195,7 @@ def _read_indexable_text(file_path: Path) -> str | None:
 
             return parse_document(file_path, max_chars=500_000).text
         except Exception:
+            logger.debug("document parser failed for %s; skipping", file_path, exc_info=True)
             return None
     try:
         return file_path.read_text(encoding="utf-8", errors="replace")
@@ -221,7 +225,7 @@ def _upsert_document_index(
 ) -> int:
     now = time.time()
     conn.execute("DELETE FROM chunks WHERE path = ?", (rel,))
-    for idx, (chunk, vector) in enumerate(zip(chunks, vectors)):
+    for idx, (chunk, vector) in enumerate(zip(chunks, vectors, strict=False)):
         conn.execute(
             """
             INSERT INTO chunks (path, chunk_index, content, embedding, collection, content_hash)

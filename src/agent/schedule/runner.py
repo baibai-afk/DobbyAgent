@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from typing import Any
 
 from agent.config import get_settings
-from agent.approval import is_command_whitelisted
+from agent.approval import is_command_whitelisted, run_python_auto_approved
 from agent.interaction import apply_answer, apply_approval
 from agent.loop import AgentLoop
 from agent.memory import TaskMemory
@@ -26,6 +26,8 @@ def _build_unattended_agent(job: ScheduledJob) -> AgentLoop:
             str(arguments.get("command", ""))
         ):
             return False
+        if tool_name == "run_python" and not run_python_auto_approved(arguments):
+            return False
         if settings.schedule_auto_approve:
             return True
         return not settings.require_tool_approval
@@ -34,7 +36,7 @@ def _build_unattended_agent(job: ScheduledJob) -> AgentLoop:
         return None
 
     model = job.model or settings.schedule_default_model or settings.default_model
-    max_steps = job.max_steps or settings.max_steps
+    max_steps = job.max_steps if job.max_steps is not None else settings.loop_max_steps()
     return AgentLoop(
         model=model,
         max_steps=max_steps,
@@ -57,6 +59,10 @@ def _run_agent_loop(agent: AgentLoop, prompt: str, memory: TaskMemory) -> None:
             call = memory.pending.tool_call
             if call["name"] == "run_command" and not is_command_whitelisted(
                 str(call.get("arguments", {}).get("command", ""))
+            ):
+                apply_approval(memory, False)
+            elif call["name"] == "run_python" and not run_python_auto_approved(
+                call.get("arguments", {})
             ):
                 apply_approval(memory, False)
             else:
@@ -122,7 +128,7 @@ def run_scheduled_job(job: ScheduledJob) -> JobRunResult:
             else:
                 status = "failed"
                 error = "No final answer produced"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - intentional fallback
         error = str(exc)
         status = "failed"
 

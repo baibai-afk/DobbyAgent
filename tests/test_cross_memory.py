@@ -97,4 +97,5 @@ class TestCrossMemory(unittest.TestCase):
                 self.assertLessEqual(len(result), 30)
 
 
-if __name__ == "__main__":    unittest.main()
+if __name__ == "__main__":
+    unittest.main()

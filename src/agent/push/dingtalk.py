@@ -45,5 +45,5 @@ def send_dingtalk(channel: PushChannel, message: PushMessage) -> PushResult:
                 data.get("errmsg", response.text[:200]),
             )
         return PushResult(channel.id, channel.type, True, "sent")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
         return PushResult(channel.id, channel.type, False, str(exc))

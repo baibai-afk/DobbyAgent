@@ -362,7 +362,7 @@ def skills_init(
 @push_app.command("list")
 def push_list() -> None:
     """List push channels."""
-    from agent.push.store import load_channels, mask_channel_config
+    from agent.push.store import load_channels
 
     channels = load_channels()
     if not channels:

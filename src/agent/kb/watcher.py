@@ -40,7 +40,7 @@ def _debounced_index(
             try:
                 index_file(rel)
                 logger.info("Indexed %s", rel)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - logged
                 logger.warning("Failed to index %s: %s", rel, exc)
 
 

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 
 
 
@@ -7,7 +8,6 @@ import threading
 from enum import Enum
 
 from pathlib import Path
-
 
 
 from textual import on, work
@@ -22,7 +22,6 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, RichLog, Static, TextArea
 
 from textual.worker import Worker
-
 
 
 from agent.branding import APP_NAME
@@ -65,14 +64,14 @@ from agent.cli.tui.screens import (
     MemoryMenuResult,
     MemoryMenuScreen,
 )
-from agent.cli.tui.trace_replay_ui import TraceReplayResult, TraceReplayScreen
+from agent.cli.tui.trace_replay_ui import TraceReplayScreen
 
 from agent.cli.tui.stats import SessionStats
 
+logger = logging.getLogger(__name__)
 
 
 THEME_PATH = Path(__file__).with_name("theme.tcss")
-
 
 
 
@@ -84,7 +83,6 @@ class InputMode(str, Enum):
     APPROVAL = "approval"
 
     QUESTION = "question"
-
 
 
 
@@ -137,7 +135,6 @@ class AgentTuiApp(App):
     ]
 
 
-
     def __init__(
 
         self,
@@ -186,7 +183,6 @@ class AgentTuiApp(App):
         self._pending_profile_reload: str | None = None
 
 
-
     def compose(self) -> ComposeResult:
 
         with Vertical(id="top-panel"):
@@ -225,7 +221,6 @@ class AgentTuiApp(App):
                 yield Button("Deny", id="btn-deny", variant="error")
 
 
-
     def on_mount(self) -> None:
 
         if self.interactive and not self.memory.session_id:
@@ -255,13 +250,11 @@ class AgentTuiApp(App):
         self._start_prompt_profile_watcher()
 
 
-
     def _current_profile_label(self) -> str:
         from agent.config import get_settings
 
         settings = get_settings()
         return self.memory.prompt_profile or settings.prompt_profile or "default"
-
 
 
     def _start_prompt_profile_watcher(self) -> None:
@@ -281,7 +274,6 @@ class AgentTuiApp(App):
         _, self._prompt_watch_stop = start_background_watcher(on_profile_changed)
 
 
-
     def _effective_profile_name(self) -> str | None:
         if self.memory.prompt_profile:
             return self.memory.prompt_profile
@@ -289,7 +281,6 @@ class AgentTuiApp(App):
 
         env = get_settings().prompt_profile
         return None if not env or env == "default" else env
-
 
 
     def _handle_profile_file_changed(self, name: str) -> None:
@@ -303,7 +294,6 @@ class AgentTuiApp(App):
         self.notify(f"Profile reloaded: {name}", severity="information")
 
 
-
     def _apply_pending_profile_reload(self) -> None:
         if self._pending_profile_reload is None:
             return
@@ -311,12 +301,10 @@ class AgentTuiApp(App):
         self._apply_prompt_profile(self.memory.prompt_profile, reload_only=True)
 
 
-
     def on_unmount(self) -> None:
         if self._prompt_watch_stop is not None:
             self._prompt_watch_stop.set()
             self._prompt_watch_stop = None
-
 
 
     def _show_welcome(self) -> None:
@@ -326,11 +314,9 @@ class AgentTuiApp(App):
         log.write("[dim]Type a task below. F1 skills · F3 attach · F4 files · F5 goal · F6 memory · F8 schedule · F9 KB · F12 plugins · Ctrl+Shift+R trace · F2 model · Ctrl+Shift+W workspace · F11 profile · Ctrl+O chats[/dim]")
 
 
-
     def _title_text(self) -> str:
 
         return f"# {self.task_title}"
-
 
 
     def _stats_text(self) -> str:
@@ -341,7 +327,6 @@ class AgentTuiApp(App):
             self.model,
             prompt_profile=self.memory.prompt_profile,
         )
-
 
 
     def _meta_line_text(self) -> str:
@@ -356,11 +341,9 @@ class AgentTuiApp(App):
         )
 
 
-
     def _footer_text(self) -> str:
 
         return "esc interrupt · ctrl+enter send · enter newline · ctrl+c quit"
-
 
 
     def _update_header(self) -> None:
@@ -370,11 +353,9 @@ class AgentTuiApp(App):
         self.query_one("#header-stats", Static).update(self._stats_text())
 
 
-
     def _goal_bar_text(self) -> str:
 
         return format_goal_bar(self.memory.session_goal)
-
 
 
     def _update_goal_bar(self) -> None:
@@ -382,11 +363,9 @@ class AgentTuiApp(App):
         self.query_one("#goal-bar", Static).update(self._goal_bar_text())
 
 
-
     def _update_meta_line(self) -> None:
 
         self.query_one("#meta-line", Static).update(self._meta_line_text())
-
 
 
     def _handle_slash_command(self, value: str) -> tuple[bool, str | None]:
@@ -427,7 +406,7 @@ class AgentTuiApp(App):
                 preview = parsed[:500] + ("..." if len(parsed) > 500 else "")
                 log.write(f"[dim]Parse preview:\n{preview}[/dim]")
                 return True, f"Attachment parse result:\n\n{parsed}"
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - intentional fallback
                 self.notify(f"Parse failed: {exc}", severity="error")
         return True, None
 
@@ -485,11 +464,9 @@ class AgentTuiApp(App):
             return True, None
 
 
-
     def _has_conversation_content(self) -> bool:
 
         return bool(self.memory.messages or self.memory.events)
-
 
 
     def _persist_session(self, *, force: bool = False) -> None:
@@ -499,7 +476,6 @@ class AgentTuiApp(App):
             return
 
         save_session(self.memory, force=force)
-
 
 
     def _append_user(self, goal: str) -> None:
@@ -513,7 +489,6 @@ class AgentTuiApp(App):
             self.task_title = goal[:60]
 
             self._update_header()
-
 
 
     def _progress_footer_text(self, metadata: dict) -> str:
@@ -595,7 +570,6 @@ class AgentTuiApp(App):
             self._show_error_detail(event.content)
 
 
-
     def _show_error_detail(self, content: str) -> None:
         detail = self.query_one("#error-detail", TextArea)
         detail.load_text(content.strip())
@@ -603,11 +577,9 @@ class AgentTuiApp(App):
         self._persist_error_file(content.strip())
 
 
-
     def _clear_error_detail(self) -> None:
         self.query_one("#error-panel").display = False
         self.query_one("#error-detail", TextArea).clear()
-
 
 
     def _persist_error_file(self, content: str) -> None:
@@ -618,8 +590,7 @@ class AgentTuiApp(App):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
         except Exception:
-            pass
-
+            logger.debug("_persist_error_file suppressed exception", exc_info=True)
 
 
     def _set_input_mode(
@@ -654,7 +625,6 @@ class AgentTuiApp(App):
             widget.focus()
 
 
-
     def _sync_action_buttons(self) -> None:
         send_btn = self.query_one("#btn-send", Button)
         approval_row = self.query_one("#approval-actions")
@@ -676,7 +646,6 @@ class AgentTuiApp(App):
         prompt.disabled = active
 
 
-
     def _is_task_active(self) -> bool:
 
         worker = self._agent_worker
@@ -686,7 +655,6 @@ class AgentTuiApp(App):
             return False
 
         return not worker.is_finished
-
 
 
     def _ensure_cancel_event(self, *, reset: bool = False) -> threading.Event:
@@ -701,7 +669,6 @@ class AgentTuiApp(App):
         self._ensure_cancel_event(reset=True)
 
         self._agent_worker = self._run_agent_worker(goal, resume=resume)
-
 
 
     def _start_turn(self, goal: str) -> None:
@@ -719,7 +686,6 @@ class AgentTuiApp(App):
         self._begin_worker(goal, resume=False)
 
 
-
     @work(thread=True, exclusive=True)
 
     def _run_agent_worker(self, goal: str, resume: bool) -> None:
@@ -733,7 +699,6 @@ class AgentTuiApp(App):
         finally:
 
             self.app.call_from_thread(self._on_worker_done)
-
 
 
     def _restore_pending_input_mode(self) -> bool:
@@ -775,7 +740,6 @@ class AgentTuiApp(App):
         return False
 
 
-
     def _on_worker_done(self) -> None:
 
         self._agent_worker = None
@@ -795,12 +759,10 @@ class AgentTuiApp(App):
             )
 
 
-
         if self.memory.pending is None:
             self._persist_session()
         else:
             self._persist_session(force=True)
-
 
 
         if self._restore_pending_input_mode():
@@ -809,9 +771,7 @@ class AgentTuiApp(App):
             return
 
 
-
         self._apply_pending_profile_reload()
-
 
 
         if self.exit_on_done and not self.interactive:
@@ -821,9 +781,7 @@ class AgentTuiApp(App):
             return
 
 
-
         self._set_input_mode(InputMode.GOAL, "Enter task… (Enter for newline)")
-
 
 
     def _restore_conversation(self, memory: TaskMemory) -> None:
@@ -853,7 +811,6 @@ class AgentTuiApp(App):
         self._set_input_mode(InputMode.GOAL, "Enter task… (Enter for newline)")
 
 
-
     def _apply_model(self, model: str) -> None:
 
         self.model = model
@@ -865,7 +822,6 @@ class AgentTuiApp(App):
         self._update_meta_line()
 
         self.notify(f"Model: {self.model}")
-
 
 
     def _apply_prompt_profile(self, profile: str | None, *, reload_only: bool = False) -> None:
@@ -881,7 +837,6 @@ class AgentTuiApp(App):
         label = self.memory.prompt_profile or "default"
         if not reload_only:
             self.notify(f"Prompt profile: {label}")
-
 
 
     def _start_fresh_conversation(self) -> None:
@@ -907,12 +862,10 @@ class AgentTuiApp(App):
         self.notify("New conversation started")
 
 
-
     def _resume_after_interaction(self) -> None:
         self.query_one("#prompt-input", PromptTextArea).clear()
         self._set_input_mode(InputMode.GOAL, "Running...")
         self._begin_worker("", resume=True)
-
 
 
     def _handle_prompt_submit(self) -> None:
@@ -935,13 +888,11 @@ class AgentTuiApp(App):
             return
 
 
-
         if value.lower() in {"exit", "quit"} and self.interactive:
 
             self.exit()
 
             return
-
 
 
         handled, run_prompt = self._handle_slash_command(value)
@@ -964,17 +915,14 @@ class AgentTuiApp(App):
             return
 
 
-
         if self._is_task_active():
 
             return
 
 
-
         self.query_one("#prompt-input", PromptTextArea).clear()
 
         self._start_turn(value)
-
 
 
     @on(Button.Pressed, "#btn-copy-error")
@@ -986,11 +934,9 @@ class AgentTuiApp(App):
         self.notify("Error copied to clipboard")
 
 
-
     @on(Button.Pressed, "#btn-send")
     def on_send_pressed(self) -> None:
         self._handle_prompt_submit()
-
 
 
     @on(Button.Pressed, "#btn-approve")
@@ -999,7 +945,6 @@ class AgentTuiApp(App):
             return
         apply_approval(self.memory, True)
         self._resume_after_interaction()
-
 
 
     @on(Button.Pressed, "#btn-deny")
@@ -1162,7 +1107,7 @@ class AgentTuiApp(App):
             from agent.schedule.service import run_once
 
             run_once(job_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surfaced to caller
             self.call_from_thread(
                 self.notify,
                 f"Schedule run failed: {exc}",
@@ -1207,7 +1152,6 @@ class AgentTuiApp(App):
         self.notify("Interrupt requested", severity="information")
 
 
-
     def action_pick_model(self) -> None:
 
         if self._is_task_active():
@@ -1217,13 +1161,11 @@ class AgentTuiApp(App):
             return
 
 
-
         def on_result(model: str | None) -> None:
 
             if model:
 
                 self._apply_model(model)
-
 
 
         self.push_screen(
@@ -1277,7 +1219,6 @@ class AgentTuiApp(App):
         )
 
 
-
     def action_pick_conversation(self) -> None:
 
         if self._is_task_active():
@@ -1285,7 +1226,6 @@ class AgentTuiApp(App):
             self.notify("Cannot switch chats while a task is running.", severity="warning")
 
             return
-
 
 
         def on_result(result: str | None) -> None:
@@ -1317,7 +1257,6 @@ class AgentTuiApp(App):
             self.notify(f"Switched: {loaded.title or result[:8]}")
 
 
-
         self.push_screen(
 
             ConversationPickerScreen(self.memory.session_id),
@@ -1325,7 +1264,6 @@ class AgentTuiApp(App):
             on_result,
 
         )
-
 
 
     def action_new_conversation(self) -> None:
@@ -1341,13 +1279,11 @@ class AgentTuiApp(App):
         self._start_fresh_conversation()
 
 
-
     def action_quit(self) -> None:
 
         self._persist_session()
 
         self.exit()
-
 
 
 

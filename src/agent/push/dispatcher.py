@@ -6,7 +6,7 @@ from agent.push.dingtalk import send_dingtalk
 from agent.push.email import send_email
 from agent.push.feishu import send_feishu
 from agent.push.models import PushChannel, PushMessage, PushResult
-from agent.push.store import get_channel, load_channels
+from agent.push.store import get_channel
 from agent.push.webhook import send_webhook
 from agent.push.wecom import send_wecom
 

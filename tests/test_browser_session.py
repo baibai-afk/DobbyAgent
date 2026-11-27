@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from agent.browser.actions import click, screenshot
-from agent.browser.session import BrowserSessionManager, reset_browser_manager
+from agent.browser.session import BrowserSessionManager, _chromium_launch_args, reset_browser_manager
 from agent.config import reset_settings
 
 
@@ -110,6 +110,18 @@ class TestBrowserActions(unittest.TestCase):
         session.page.locator.assert_called_once_with("#btn")
         locator.wait_for.assert_called_once()
         locator.click.assert_called_once()
+
+
+class TestChromiumLaunchArgs(unittest.TestCase):
+    def test_headed_windows_starts_minimized(self) -> None:
+        with patch("agent.browser.session.sys.platform", "win32"):
+            args = _chromium_launch_args(headless=False)
+        self.assertIn("--start-minimized", args)
+
+    def test_headless_omits_minimized(self) -> None:
+        with patch("agent.browser.session.sys.platform", "win32"):
+            args = _chromium_launch_args(headless=True)
+        self.assertNotIn("--start-minimized", args)
 
 
 if __name__ == "__main__":

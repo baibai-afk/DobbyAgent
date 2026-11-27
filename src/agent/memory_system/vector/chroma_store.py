@@ -48,7 +48,7 @@ class ChromaVectorStore:
         docs = result.get("documents") or [[]]
         metas = result.get("metadatas") or [[]]
         dists = result.get("distances") or [[]]
-        for doc, meta, dist in zip(docs[0], metas[0], dists[0]):
+        for doc, meta, dist in zip(docs[0], metas[0], dists[0], strict=False):
             score = max(0.0, 1.0 - float(dist))
             excerpt = (doc or "").replace("\n", " ")
             if len(excerpt) > 200:

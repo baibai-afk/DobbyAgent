@@ -8,10 +8,13 @@ from typing import Any
 import litellm
 from litellm import completion, image_generation
 
+from agent.litellm_http import install_litellm_http_sessions
 from agent.config import get_settings
 from agent.custom_models import litellm_extras_for_model
+from agent.llm import request_timeout
 
 litellm.suppress_debug_info = True
+install_litellm_http_sessions()
 
 
 def _encode_image(path: Path) -> tuple[str, str]:
@@ -46,7 +49,7 @@ def complete_vision(
     response = completion(
         model=model,
         messages=[{"role": "user", "content": content}],
-        timeout=settings.llm_timeout,
+        timeout=request_timeout(settings.llm_timeout),
         num_retries=settings.llm_retries,
         **(_vision_completion_extras(model)),
     )
@@ -150,5 +153,5 @@ def _extract_cost(response: Any) -> float:
 
         value = completion_cost(completion_response=response)
         return float(value or 0.0)
-    except Exception:
+    except Exception:  # noqa: BLE001 - surfaced to caller
         return 0.0

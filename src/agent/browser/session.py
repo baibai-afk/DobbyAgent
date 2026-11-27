@@ -1,6 +1,9 @@
 from __future__ import annotations
+import logging
+
 
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -11,6 +14,8 @@ from typing import Any, TypeVar
 
 from agent.browser.errors import BrowserNotAvailableError
 from agent.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _SHUTDOWN = object()
@@ -25,6 +30,13 @@ _CHROMIUM_ARGS = [
     "--disable-sync",
     "--mute-audio",
 ]
+
+
+def _chromium_launch_args(*, headless: bool) -> list[str]:
+    args = list(_CHROMIUM_ARGS)
+    if not headless and sys.platform == "win32":
+        args.append("--start-minimized")
+    return args
 
 
 def _playwright_available() -> bool:
@@ -97,11 +109,11 @@ class BrowserSessionManager:
                 if self._browser.is_connected():
                     return self._browser
             except Exception:
-                pass
+                logger.debug("_ensure_browser suppressed exception", exc_info=True)
             self._browser = None
         self._browser = pw.chromium.launch(
             headless=settings.browser_headless,
-            args=_CHROMIUM_ARGS,
+            args=_chromium_launch_args(headless=settings.browser_headless),
         )
         return self._browser
 
@@ -159,7 +171,7 @@ class BrowserSessionManager:
                 try:
                     session.context.close()
                 except Exception:
-                    pass
+                    logger.debug("get_or_create suppressed exception", exc_info=True)
                 existing = self._sessions[session_id]
                 existing.last_used = time.monotonic()
                 return existing
@@ -183,7 +195,7 @@ class BrowserSessionManager:
         try:
             session.context.close()
         except Exception:
-            pass
+            logger.debug("close suppressed exception", exc_info=True)
 
     def shutdown(self) -> None:
         for session_id in list(self._sessions):
@@ -192,13 +204,13 @@ class BrowserSessionManager:
             try:
                 self._browser.close()
             except Exception:
-                pass
+                logger.debug("shutdown suppressed exception", exc_info=True)
             self._browser = None
         if self._playwright is not None:
             try:
                 self._playwright.stop()
             except Exception:
-                pass
+                logger.debug("shutdown suppressed exception", exc_info=True)
             self._playwright = None
 
 
@@ -222,12 +234,12 @@ class _BrowserExecutor:
                 try:
                     self._manager.shutdown()
                 except Exception:
-                    pass
+                    logger.debug("_worker_loop suppressed exception", exc_info=True)
                 break
             fn, result_queue = item
             try:
                 result_queue.put(("ok", fn()))
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - intentional fallback
                 result_queue.put(("err", exc))
 
     def run(self, fn: Callable[[], T]) -> T:

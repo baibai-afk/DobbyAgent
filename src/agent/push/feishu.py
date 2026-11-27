@@ -30,5 +30,5 @@ def send_feishu(channel: PushChannel, message: PushMessage) -> PushResult:
                 str(data.get("StatusMessage", "feishu error")),
             )
         return PushResult(channel.id, channel.type, True, "sent")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
         return PushResult(channel.id, channel.type, False, str(exc))
