@@ -5,6 +5,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from agent.config import get_settings
+from agent.task_complexity import effective_bool
 from agent.memory import AgentEvent
 
 if TYPE_CHECKING:
@@ -21,13 +22,13 @@ class LoopPhase(str, Enum):
     REPLAN = "replan"
 
 
-def should_run_paor(settings) -> bool:
-    return settings.paor_enabled
+def should_run_paor(settings, mem: TaskMemory | None = None) -> bool:
+    return effective_bool(mem, "paor_enabled")
 
 
-def next_phases_after_act(settings) -> list[LoopPhase]:
+def next_phases_after_act(settings, mem: TaskMemory | None = None) -> list[LoopPhase]:
     phases = [LoopPhase.OBSERVE]
-    if settings.reflection_enabled:
+    if effective_bool(mem, "reflection_enabled"):
         phases.append(LoopPhase.REFLECT)
     return phases
 
@@ -48,26 +49,29 @@ def run_post_act_paor(
     from agent.reasoning.replan import replan_full, replan_incremental
 
     settings = get_settings()
-    if not should_run_paor(settings):
+    if not should_run_paor(settings, mem):
         return
 
+    from agent.i18n.messages import agent_msg, locale_from_mem
+
+    loc = locale_from_mem(mem)
     observation = build_step_observation(mem, step)
     mem.loop_phase = LoopPhase.OBSERVE.value
     obs_text = format_observation_for_prompt(observation)
     mem.last_observation = obs_text
     observe_event = AgentEvent(
         type="observe",
-        content=format_observation_event(observation),
+        content=format_observation_event(observation, loc),
         metadata={"step": step, "phase": LoopPhase.OBSERVE.value},
     )
     mem.record_event(observe_event)
     yield observe_event
 
-    if settings.reflection_enabled and settings.reflection_llm_enabled:
+    if effective_bool(mem, "reflection_enabled") and settings.reflection_llm_enabled:
         yield AgentEvent(
             type="status",
-            content="Reflecting on last step...",
-            metadata={"phase": "reflect", "step": step},
+            content=agent_msg("reflect_running", loc),
+            metadata={"phase": "reflect", "step": step, "transient": True},
         )
 
     verdict = assess_step(observation, mem, step=step, llm=llm)
@@ -88,7 +92,7 @@ def run_post_act_paor(
         mem.record_event(reflect_event)
         yield reflect_event
 
-        if settings.replan_enabled and verdict.action in {"replan_incremental", "replan_full"}:
+        if effective_bool(mem, "replan_enabled") and verdict.action in {"replan_incremental", "replan_full"}:
             mem.loop_phase = LoopPhase.REPLAN.value
             result = None
             if verdict.action == "replan_full":

@@ -49,6 +49,28 @@ class TestObserve(unittest.TestCase):
         self.assertTrue(obs.thought_only)
         self.assertIn("thought only", format_observation_event(obs))
 
+    def test_observation_event_is_localized(self) -> None:
+        mem = TaskMemory()
+        mem.record_event(
+            AgentEvent(
+                type="tool_call",
+                content="list_skills",
+                metadata={"step": 4, "tool": "list_skills"},
+            )
+        )
+        mem.record_event(
+            AgentEvent(
+                type="tool_result",
+                content="ok",
+                metadata={"step": 4, "tool": "list_skills", "success": True},
+            )
+        )
+        obs = build_step_observation(mem, 4)
+        zh = format_observation_event(obs, "zh")
+        self.assertIn("第 4 步", zh)
+        self.assertIn("list_skills", zh)
+        self.assertNotIn("succeeded", zh)
+
 
 if __name__ == "__main__":
     unittest.main()

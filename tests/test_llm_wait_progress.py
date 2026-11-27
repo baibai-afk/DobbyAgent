@@ -20,6 +20,7 @@ class TestLlmWaitProgress(unittest.TestCase):
         mock_settings.return_value = settings
 
         mem = TaskMemory()
+        mem.client_locale = "zh"
         mem.messages = [{"role": "user", "content": "hi"}]
         out: dict = {}
 
@@ -154,5 +155,42 @@ class TestLlmWaitProgress(unittest.TestCase):
         self.assertTrue(join_called.is_set())
         self.assertIn("interrupted", [e.type for e in events])
 
+    @patch("agent.loop.get_settings")
+    def test_llm_wait_status_is_transient(self, mock_settings) -> None:
+        settings = MagicMock()
+        settings.llm_stream_enabled = False
+        mock_settings.return_value = settings
 
-if __name__ == "__main__":    unittest.main()
+        mem = TaskMemory()
+        mem.client_locale = "zh"
+        mem.messages = [{"role": "user", "content": "hi"}]
+        out: dict = {}
+        llm = MagicMock()
+        llm.complete.return_value = {"content": "ok", "tool_calls": [], "usage": {}, "cost": 0}
+        llm.model = "test-model"
+
+        loop = AgentLoop()
+        loop.llm = llm
+        events = list(
+            loop._call_llm_with_progress(mem, step=1, messages=mem.messages, tools=None, out=out)
+        )
+        wait = [e for e in events if e.type == "status"][0]
+        # Progress pings must be UI-only so they never become timeline rows.
+        self.assertTrue(wait.metadata.get("transient"))
+        self.assertFalse(any(e.metadata.get("transient") for e in mem.events))
+
+    def test_tool_progress_ping_is_transient_and_unpersisted(self) -> None:
+        mem = TaskMemory()
+        mem.client_locale = "zh"
+
+        events = list(AgentLoop()._emit_tool_running_status(mem, step=1, tool_name="list_skills"))
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].type, "status")
+        self.assertTrue(events[0].metadata.get("transient"))
+        self.assertIn("列出技能", events[0].content)
+        self.assertEqual(mem.events, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

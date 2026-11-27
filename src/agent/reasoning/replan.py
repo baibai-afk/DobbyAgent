@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from agent.config import get_settings
+from agent.task_complexity import effective_bool
 from agent.reasoning.plan import PlanNode, _activate_ready_nodes, active_nodes
 from agent.reasoning.reflect import ReflectionVerdict
 
@@ -39,14 +40,20 @@ def replan_incremental(
     verdict: ReflectionVerdict,
     observation: StepObservation,
 ) -> ReplanResult | None:
-    settings = get_settings()
-    if not settings.replan_enabled:
+    from agent.i18n.messages import agent_msg, locale_from_mem
+
+    if not effective_bool(mem, "replan_enabled"):
         return None
+    settings = get_settings()
     if mem.replan_count >= settings.replan_max_count:
         return None
 
+    loc = locale_from_mem(mem)
     task_hint = observation.failure_summaries[0] if observation.failure_summaries else verdict.summary
-    alt_task = f"Alternative approach: {task_hint[:120]}" if task_hint else "Retry with a different strategy"
+    if task_hint:
+        alt_task = agent_msg("replan_alt_task", loc, hint=task_hint[:120])
+    else:
+        alt_task = agent_msg("replan_alt_task_generic", loc)
 
     added: list[str] = []
     if mem.plan_nodes:
@@ -62,7 +69,7 @@ def replan_incremental(
         mem.replan_count += 1
         return ReplanResult(
             mode="incremental",
-            message=f"Added plan node {new_id} after failures.",
+            message=agent_msg("replan_added_node", loc, node_id=new_id, task=task_hint[:60]),
             added_nodes=added,
             metadata={"skipped_active": True},
         )
@@ -74,7 +81,7 @@ def replan_incremental(
         added.append(f"subtask_{idx + 1}")
         return ReplanResult(
             mode="incremental",
-            message=f"Replaced subtask {idx + 1} with alternative step.",
+            message=agent_msg("replan_replaced_subtask", loc, index=idx + 1),
             added_nodes=added,
             metadata={"subtask_index": idx + 1},
         )
@@ -89,9 +96,9 @@ def replan_full(
     verdict: ReflectionVerdict,
     llm: LLMClient,
 ) -> ReplanResult | None:
-    settings = get_settings()
-    if not settings.replan_enabled:
+    if not effective_bool(mem, "replan_enabled"):
         return None
+    settings = get_settings()
     if mem.replan_count >= settings.replan_max_count:
         return None
     if mem.last_full_replan_step and observation.step - mem.last_full_replan_step < settings.replan_full_cooldown_steps:
@@ -116,7 +123,7 @@ def replan_full(
     preserved = [node for node in mem.plan_nodes if node.status in {"done", "skipped"}]
     added: list[str] = []
 
-    if settings.dag_planning_enabled:
+    if effective_bool(mem, "dag_planning_enabled"):
         dag_result = run_dag_planning(context, llm)
         if dag_result is None:
             return None
@@ -140,9 +147,11 @@ def replan_full(
 
     mem.replan_count += 1
     mem.last_full_replan_step = observation.step
+    from agent.i18n.messages import agent_msg, locale_from_mem
+
     return ReplanResult(
         mode="full",
-        message="Full replan applied with completed nodes preserved.",
+        message=agent_msg("replan_full_applied", locale_from_mem(mem)),
         added_nodes=added,
         metadata={"preserved_count": len(preserved)},
     )

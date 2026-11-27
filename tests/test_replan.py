@@ -22,7 +22,7 @@ class TestReplan(unittest.TestCase):
             summary="try another way",
             reason="failures",
         )
-        with patch("agent.reasoning.replan.get_settings") as mock_settings:
+        with patch("agent.config.get_settings") as mock_settings:
             mock_settings.return_value.replan_enabled = True
             mock_settings.return_value.replan_max_count = 3
             result = replan_incremental(mem, verdict, obs)
@@ -37,7 +37,7 @@ class TestReplan(unittest.TestCase):
         mem.subtasks = ["a", "b"]
         obs = build_step_observation(mem, 1)
         verdict = ReflectionVerdict(action="replan_incremental", summary="x")
-        with patch("agent.reasoning.replan.get_settings") as mock_settings:
+        with patch("agent.config.get_settings") as mock_settings:
             mock_settings.return_value.replan_enabled = False
             result = replan_incremental(mem, verdict, obs)
         self.assertIsNone(result)
@@ -55,7 +55,7 @@ class TestReflectExtended(unittest.TestCase):
                 )
             )
         obs = build_step_observation(mem, 2)
-        with patch("agent.reasoning.reflect.get_settings") as mock_settings:
+        with patch("agent.config.get_settings") as mock_settings:
             mock_settings.return_value.reflection_enabled = True
             mock_settings.return_value.reflection_llm_enabled = False
             mock_settings.return_value.replan_enabled = True

@@ -4,6 +4,7 @@ from unittest.mock import patch
 from agent.config import reset_settings
 from agent.memory import AgentEvent, TaskMemory
 from agent.reasoning.reflect import build_reflection_prompt, step_failures
+from agent.task_complexity import TaskExecutionProfile
 
 
 class TestReflect(unittest.TestCase):
@@ -14,6 +15,12 @@ class TestReflect(unittest.TestCase):
         with patch("agent.reasoning.reflect.get_settings") as mock_settings:
             mock_settings.return_value.reflection_enabled = True
             mem = TaskMemory()
+            mem.execution_profile = TaskExecutionProfile(
+                score=1,
+                level="moderate",
+                reasons=("failures",),
+                reflection_enabled=True,
+            )
             mem.record_event(
                 AgentEvent(
                     type="tool_result",
@@ -22,7 +29,7 @@ class TestReflect(unittest.TestCase):
                 )
             )
             failures = step_failures(mem, 1)
-            prompt = build_reflection_prompt(step=1, failures=failures)
+            prompt = build_reflection_prompt(step=1, failures=failures, mem=mem)
             assert prompt is not None
             self.assertIn("run_command", prompt)
 

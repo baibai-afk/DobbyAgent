@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ class ExecutedToolCall:
     result: ToolResult
     blocked: bool = False
     deferred: bool = False
+    duration_ms: int = 0
 
 
 def tool_fingerprint(name: str, arguments: dict[str, Any] | str) -> str:
@@ -118,6 +120,8 @@ def _execute_one(
         require_approval=settings.require_tool_approval,
         arguments=arguments,
         trusted_tools=memory.trusted_tools,
+        trust_non_whitelist_commands=memory.trust_non_whitelist_commands,
+        memory=memory,
     ):
         if approval_callback is not None:
             decision = approval_callback(name, arguments)
@@ -142,6 +146,30 @@ def _execute_one(
             memory.trust_tool(name)
 
     result = redact_tool_result(registry.execute(name, arguments, memory=memory))
+    workspace = settings.resolve_workspace()
+
+    if not result.success and not result.pending:
+        result = _diagnose_and_maybe_retry(
+            name,
+            arguments,
+            result,
+            registry=registry,
+            memory=memory,
+            settings=settings,
+            workspace=workspace,
+        )
+
+    if result.success and name in {"write_file", "edit_file"}:
+        from agent.tools.verify_project import detect_verify_command
+
+        if detect_verify_command(workspace):
+            result = ToolResult(
+                success=True,
+                output=(
+                    f"{result.output}\n\n"
+                    "Next: run verify_project to confirm tests pass after this code change."
+                ),
+            )
     log_tool_result(
         tool=name,
         success=result.success,
@@ -152,7 +180,95 @@ def _execute_one(
         memory.clear_tool_failure(fingerprint)
     else:
         memory.record_tool_failure(fingerprint)
+    _record_delivery_evidence(memory, name, arguments, result)
     return ExecutedToolCall(call=call, result=result)
+
+
+def _record_delivery_evidence(
+    memory: TaskMemory,
+    name: str,
+    arguments: dict[str, Any],
+    result: ToolResult,
+) -> None:
+    """Track what was changed and whether it was verified (see agent.delivery)."""
+    from agent.delivery import changed_path, command_of, is_verification_call
+
+    if is_verification_call(name, arguments):
+        detail = command_of(arguments) or name
+        memory.record_verification(passed=result.success, detail=detail)
+        return
+    if not result.success:
+        return
+    path = changed_path(name, arguments)
+    if path:
+        memory.mark_file_changed(path)
+
+
+def _diagnose_and_maybe_retry(
+    name: str,
+    arguments: dict[str, Any],
+    result: ToolResult,
+    *,
+    registry: ToolRegistry,
+    memory: TaskMemory,
+    settings: Any,
+    workspace: Any,
+) -> ToolResult:
+    """Attach a structured diagnosis, and retry once with verified alternative args."""
+    from agent.tools.diagnostics import diagnose_tool_failure
+
+    diagnosis = diagnose_tool_failure(
+        name,
+        arguments,
+        result.output,
+        workspace=workspace,
+    )
+    if diagnosis is None:
+        return result
+
+    retry_args = diagnosis.retry_arguments
+    if retry_args is not None:
+        # A rewritten call must still satisfy the approval policy on its own merits.
+        blocked = requires_approval(
+            name,
+            require_approval=settings.require_tool_approval,
+            arguments=retry_args,
+            trusted_tools=memory.trusted_tools,
+            trust_non_whitelist_commands=memory.trust_non_whitelist_commands,
+            memory=memory,
+        )
+        if not blocked:
+            retried = redact_tool_result(registry.execute(name, retry_args, memory=memory))
+            if retried.success:
+                return ToolResult(
+                    success=True,
+                    output=f"{retried.output}\n\n{diagnosis.render()}",
+                )
+            return ToolResult(
+                success=False,
+                output=f"{retried.output}\n\n{result.output}\n\n{diagnosis.render()}",
+            )
+
+    return ToolResult(
+        success=False,
+        output=f"{result.output}\n\n{diagnosis.render()}",
+    )
+
+
+def _timed_execute_one(
+    call: dict[str, Any],
+    registry: ToolRegistry,
+    memory: TaskMemory,
+    *,
+    approval_callback: ApprovalCallback | None = None,
+) -> ExecutedToolCall:
+    """``_execute_one`` plus wall-clock timing for the step-duration display."""
+    started = time.monotonic()
+    executed = _execute_one(
+        call, registry, memory, approval_callback=approval_callback
+    )
+    executed.duration_ms = int((time.monotonic() - started) * 1000)
+    return executed
 
 
 def execute_tool_calls(
@@ -174,6 +290,8 @@ def execute_tool_calls(
             require_approval=settings.require_tool_approval,
             arguments=call["arguments"],
             trusted_tools=memory.trusted_tools,
+            trust_non_whitelist_commands=memory.trust_non_whitelist_commands,
+            memory=memory,
         )
         for call in calls
     )
@@ -186,7 +304,7 @@ def execute_tool_calls(
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {
                     pool.submit(
-                        _execute_one,
+                        _timed_execute_one,
                         call,
                         registry,
                         memory,
@@ -201,7 +319,7 @@ def execute_tool_calls(
 
     results: list[ExecutedToolCall] = []
     for call in calls:
-        executed = _execute_one(
+        executed = _timed_execute_one(
             call,
             registry,
             memory,

@@ -47,6 +47,27 @@ class TestDagPlanner(unittest.TestCase):
         active = [n for n in nodes if n.status == "active"]
         self.assertEqual(active[0].id, "n2")
 
+    def test_cache_hit_returns_a_copy_of_the_cached_plan(self) -> None:
+        """A cached plan used to crash: ``PlanNode`` was shadowed by a redundant
+        local import further down ``run_dag_planning``, so this path raised
+        ``UnboundLocalError`` on every cache hit."""
+        from unittest.mock import patch
+
+        from agent.planner import PlanResult, run_dag_planning
+
+        cached = PlanResult(
+            reasoning="cached reasoning",
+            nodes=[PlanNode(id="n1", task="do a thing", deps=[])],
+        )
+        with patch("agent.planner._dag_plan_cache", {"goal x": cached}):
+            result = run_dag_planning("goal x", llm=None)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.reasoning, "cached reasoning")
+        self.assertEqual([n.id for n in result.nodes], ["n1"])
+        # Must be a copy so callers cannot mutate the cache.
+        self.assertIsNot(result.nodes[0], cached.nodes[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -103,12 +103,19 @@ def format_observation_for_prompt(obs: StepObservation, *, max_chars: int = 200)
     return _truncate(text, max_chars)
 
 
-def format_observation_event(obs: StepObservation) -> str:
+def format_observation_event(obs: StepObservation, locale: str = "en") -> str:
+    """One-line, user-facing summary of a step observation (localized)."""
+    from agent.i18n.messages import agent_msg
+
     if obs.had_tools:
-        return (
-            f"Step {obs.step}: {obs.successes} succeeded, {obs.failures} failed "
-            f"({', '.join(obs.tool_names[:4]) or 'tools'})"
+        return agent_msg(
+            "observe_tools",
+            locale,
+            step=obs.step,
+            ok=obs.successes,
+            fail=obs.failures,
+            tools=", ".join(obs.tool_names[:4]) or agent_msg("observe_tools_generic", locale),
         )
     if obs.thought_only:
-        return f"Step {obs.step}: thought only"
-    return f"Step {obs.step}: no tools"
+        return agent_msg("observe_thought_only", locale, step=obs.step)
+    return agent_msg("observe_no_tools", locale, step=obs.step)

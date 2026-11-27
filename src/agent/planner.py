@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-
-
 import json
-
 import re
-
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -65,6 +62,90 @@ _dag_plan_cache: dict[str, PlanResult] = {}
 _PLAN_CACHE_MAX = 64
 
 
+@dataclass
+class PlanningOutcome:
+    subtasks: list[str] = field(default_factory=list)
+    dag: PlanResult | None = None
+    needs_clarification: bool = False
+    questions: list[str] = field(default_factory=list)
+
+
+def _parse_clarification_questions(data: dict[str, Any]) -> list[str]:
+    if not data.get("needs_clarification"):
+        return []
+    raw = data.get("questions", [])
+    if not isinstance(raw, list):
+        return []
+    return [str(q).strip() for q in raw if str(q).strip()]
+
+
+def _parse_planning_json(content: str) -> tuple[list[str], list[str]]:
+    data = _extract_planning_json(content)
+    if not data:
+        return [], []
+    questions = _parse_clarification_questions(data)
+    if questions:
+        return [], questions
+    subtasks = data.get("subtasks", [])
+    if isinstance(subtasks, list):
+        return [str(item).strip() for item in subtasks if str(item).strip()], []
+    return [], []
+
+
+def _extract_planning_json(content: str) -> dict[str, Any] | None:
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL)
+    if fenced:
+        content = fenced.group(1)
+    try:
+        data = json.loads(content)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
+    match = re.search(r"\{[^{}]*\"(?:subtasks|needs_clarification)\"[^{}]*\}", content, re.DOTALL)
+    if match:
+        try:
+            data = json.loads(match.group(0))
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def run_planning_outcome(goal: str, llm: LLMClient) -> PlanningOutcome:
+    settings = get_settings()
+    if settings.dag_planning_enabled:
+        dag_result = run_dag_planning(goal, llm)
+        if dag_result is not None:
+            return PlanningOutcome(subtasks=nodes_to_subtasks(dag_result.nodes), dag=dag_result)
+        return PlanningOutcome()
+
+    cache_key = goal.strip()
+    if cache_key in _plan_cache:
+        return PlanningOutcome(subtasks=list(_plan_cache[cache_key]))
+
+    messages = [
+        {"role": "system", "content": build_planning_prompt()},
+        {"role": "user", "content": goal},
+    ]
+    try:
+        response = llm.complete(messages=messages, tools=None)
+    except RuntimeError:
+        return PlanningOutcome()
+
+    content = response["content"].strip()
+    if not content:
+        return PlanningOutcome()
+
+    subtasks, questions = _parse_planning_json(content)
+    if questions:
+        return PlanningOutcome(needs_clarification=True, questions=questions)
+    if subtasks and cache_key:
+        if len(_plan_cache) >= _PLAN_CACHE_MAX:
+            _plan_cache.pop(next(iter(_plan_cache)))
+        _plan_cache[cache_key] = list(subtasks)
+    return PlanningOutcome(subtasks=subtasks)
 
 
 
@@ -161,7 +242,9 @@ def run_planning(goal: str, llm: LLMClient) -> list[str]:
 
 
 
-    subtasks = _parse_subtasks(content)
+    subtasks, questions = _parse_planning_json(content)
+    if questions:
+        return []
 
     if subtasks and cache_key:
 
@@ -238,17 +321,21 @@ def run_dag_planning(goal: str, llm: LLMClient) -> PlanResult | None:
 
 
 
+    data = _extract_planning_json(content)
+    if data:
+        questions = _parse_clarification_questions(data)
+        if questions:
+            return None
+
     result = parse_plan_response(content)
 
     if result is None:
 
-        subtasks = _parse_subtasks(content)
+        subtasks, questions = _parse_planning_json(content)
 
-        if not subtasks:
+        if questions or not subtasks:
 
             return None
-
-        from agent.reasoning.plan import PlanNode
 
 
 
