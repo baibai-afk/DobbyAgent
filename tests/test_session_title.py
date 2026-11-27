@@ -16,10 +16,16 @@ class TestSessionTitle(unittest.TestCase):
         self.assertTrue(is_placeholder_title(None))
         self.assertTrue(is_placeholder_title("New task"))
         self.assertTrue(is_placeholder_title("新建任务"))
+        self.assertTrue(is_placeholder_title("新任务"))
         self.assertFalse(is_placeholder_title("修复登录 bug"))
 
     def test_updates_title_from_first_user_message(self) -> None:
         mem = TaskMemory(title="New task")
+        mem.add_user_message("帮我写一个排序函数")
+        self.assertEqual(mem.title, "帮我写一个排序函数")
+
+    def test_updates_title_from_chinese_placeholder(self) -> None:
+        mem = TaskMemory(title="新任务")
         mem.add_user_message("帮我写一个排序函数")
         self.assertEqual(mem.title, "帮我写一个排序函数")
 

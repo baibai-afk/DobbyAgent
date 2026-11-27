@@ -1,5 +1,7 @@
+import json
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +19,13 @@ class TestDesktopApi(unittest.TestCase):
 
         chat_mod._runtimes.clear()
         self.client = TestClient(create_app())
+
+    def tearDown(self) -> None:
+        import time
+        from agent.desktop import chat as chat_mod
+
+        chat_mod._runtimes.clear()
+        time.sleep(0.05)
 
     def test_health(self) -> None:
         res = self.client.get("/api/health")
@@ -100,6 +109,22 @@ class TestDesktopApi(unittest.TestCase):
             res = self.client.get("/api/sessions")
         self.assertEqual(res.status_code, 200)
 
+    def test_session_sync(self) -> None:
+        payload = {
+            "session_id": "sess-sync",
+            "title": "Sync test",
+            "running": True,
+            "pending": None,
+            "event_count": 2,
+            "events": [{"type": "status", "content": "ok", "metadata": {}}],
+        }
+        with patch("agent.desktop.routes_sessions.sync_session_state", return_value=payload):
+            res = self.client.get("/api/sessions/sess-sync/sync?after=1")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["event_count"], 2)
+        self.assertEqual(len(data["events"]), 1)
+
     def test_chat_stream_requires_message(self) -> None:
         res = self.client.post("/api/chat/stream", json={"message": "  "})
         self.assertEqual(res.status_code, 400)
@@ -107,7 +132,7 @@ class TestDesktopApi(unittest.TestCase):
     def test_chat_stream_plan_mode_flag(self) -> None:
         captured: dict[str, bool] = {}
 
-        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
             captured["plan_mode"] = plan_mode
             if memory is not None:
                 memory.messages.append({"role": "user", "content": goal})
@@ -128,7 +153,7 @@ class TestDesktopApi(unittest.TestCase):
     def test_chat_stream_mock(self) -> None:
         from agent.memory import AgentEvent
 
-        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
             if memory is not None:
                 memory.messages.append({"role": "user", "content": goal})
                 memory.events.append(AgentEvent(type="final", content="done", metadata={}))
@@ -153,7 +178,7 @@ class TestDesktopApi(unittest.TestCase):
             step=1,
         )
 
-        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
             if not resume:
                 assert memory is not None
                 memory.messages.append({"role": "user", "content": goal})
@@ -181,6 +206,81 @@ class TestDesktopApi(unittest.TestCase):
         self.assertIn("paused", body)
         self.assertEqual(resume_res.status_code, 200)
         self.assertIn("final", resume_res.text)
+
+    def test_chat_step_limit_pause_and_resume(self) -> None:
+        session_id = f"sess-step-limit-{uuid.uuid4().hex[:8]}"
+        pending = PendingInteraction(
+            kind="step_limit",
+            tool_call={"max_steps": 15},
+            step=15,
+        )
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
+            if not resume:
+                assert memory is not None
+                memory.pending = pending
+                yield AgentEvent(
+                    type="step_limit",
+                    content="Reached maximum steps (15) without a final answer.",
+                    metadata={"step": 15},
+                )
+            else:
+                assert memory is not None
+                assert memory.pending is None
+                yield AgentEvent(type="final", content="continued", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            instance = mock_loop_cls.return_value
+            instance.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value=session_id):
+                    with self.client.stream(
+                        "POST",
+                        "/api/chat/stream",
+                        json={"message": "long task"},
+                    ) as stream_res:
+                        body = stream_res.read().decode("utf-8")
+                    resume_res = self.client.post(
+                        "/api/chat/resume",
+                        json={"session_id": session_id, "approved": True},
+                    )
+        self.assertIn("paused", body)
+        self.assertEqual(resume_res.status_code, 200)
+        self.assertIn("final", resume_res.text)
+
+    def test_chat_step_limit_stop_without_resume(self) -> None:
+        session_id = f"sess-step-stop-{uuid.uuid4().hex[:8]}"
+        pending = PendingInteraction(
+            kind="step_limit",
+            tool_call={"max_steps": 10},
+            step=10,
+        )
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
+            assert memory is not None
+            memory.pending = pending
+            yield AgentEvent(type="step_limit", content="limit", metadata={"step": 10})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            mock_loop_cls.return_value.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value=session_id):
+                    self.client.post(
+                        "/api/chat/stream",
+                        json={"message": "long task"},
+                    )
+                    stop_res = self.client.post(
+                        "/api/chat/resume",
+                        json={"session_id": session_id, "approved": False},
+                    )
+        self.assertEqual(stop_res.status_code, 200)
+        runtime = __import__("agent.desktop.chat", fromlist=["get_runtime"]).get_runtime(
+            session_id
+        )
+        self.assertIsNotNone(runtime)
+        assert runtime is not None
+        self.assertIsNone(runtime.memory.pending)
+        mock_loop_cls.return_value.run_stream.assert_called_once()
 
     def test_session_attach_and_detach(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,6 +310,39 @@ class TestDesktopApi(unittest.TestCase):
             self.assertEqual(detach_res.status_code, 200)
             self.assertEqual(detach_res.json()["attachments"], [])
 
+    def test_patch_browser_and_web_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            resolved = str(workspace.resolve())
+            self.client.patch("/api/settings", json={"workspace_root": resolved})
+            res = self.client.patch(
+                "/api/settings",
+                json={
+                    "browser_enabled": False,
+                    "browser_headless": False,
+                    "browser_trusted_hosts": "localhost,127.0.0.1",
+                    "browser_block_media": False,
+                    "web_search_enabled": False,
+                    "chrome_devtools_enabled": True,
+                    "chrome_devtools_browser_url": "http://127.0.0.1:9222",
+                },
+            )
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertFalse(data["browser_enabled"])
+            self.assertFalse(data["browser_headless"])
+            self.assertEqual(data["browser_trusted_hosts"], "localhost,127.0.0.1")
+            self.assertFalse(data["browser_block_media"])
+            self.assertFalse(data["web_search_enabled"])
+            self.assertTrue(data["chrome_devtools_enabled"])
+            self.assertEqual(data["chrome_devtools_browser_url"], "http://127.0.0.1:9222")
+            mcp_path = workspace / ".agent" / "mcp.json"
+            self.assertTrue(mcp_path.is_file())
+            mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
+            chrome = mcp_data["servers"]["chrome_devtools"]
+            self.assertTrue(chrome["enabled"])
+            self.assertIn("--browser-url=http://127.0.0.1:9222", chrome["args"])
+
     def test_patch_agent_behavior_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
@@ -237,11 +370,39 @@ class TestDesktopApi(unittest.TestCase):
             ) as mock_store:
                 mock_settings.return_value.memory_vector_backend = "sqlite"
                 mock_settings.return_value.memory_tiered_recall_enabled = True
+                mock_settings.return_value.cross_memory_enabled = True
+                mock_settings.return_value.memory_auto_recall = False
                 mock_path.return_value = workspace / "MEMORY.md"
                 mock_store.return_value.stats.return_value = {"chunks": 0, "documents": 0}
                 res = self.client.get("/api/memory")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["content"], "mem")
+        self.assertTrue(res.json()["cross_memory_enabled"])
+        self.assertFalse(res.json()["memory_auto_recall"])
+
+    def test_memory_patch_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.desktop.routes_memory.get_settings") as mock_settings, patch(
+                "agent.desktop.routes_memory.get_vector_store"
+            ) as mock_store, patch(
+                "agent.desktop.routes_memory.update_memory"
+            ) as mock_update, patch(
+                "agent.desktop.routes_memory.read_memory", return_value="updated body"
+            ), patch(
+                "agent.desktop.routes_memory.memory_path"
+            ) as mock_path:
+                mock_settings.return_value.memory_vector_backend = "sqlite"
+                mock_settings.return_value.memory_tiered_recall_enabled = False
+                mock_settings.return_value.cross_memory_enabled = True
+                mock_settings.return_value.memory_auto_recall = True
+                mock_path.return_value = workspace / ".agent" / "MEMORY.md"
+                mock_store.return_value.stats.return_value = {"chunks": 0, "documents": 0}
+                res = self.client.patch("/api/memory/content", json={"content": "# User\n\nhello\n"})
+        self.assertEqual(res.status_code, 200)
+        mock_update.assert_called_once_with("# User\n\nhello\n", append=False)
+        self.assertEqual(res.json()["content"], "updated body")
+        self.assertTrue(res.json()["memory_auto_recall"])
 
     def test_kb_documents_scope_kb(self) -> None:
         all_docs = [
@@ -296,6 +457,52 @@ class TestDesktopApi(unittest.TestCase):
         reset_settings()
         self.assertEqual(get_settings().shell_timeout, 180)
 
+    def test_env_config_get_and_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            resolved = str(workspace.resolve())
+            self.client.patch("/api/settings", json={"workspace_root": resolved})
+            reset_settings()
+
+            res = self.client.get("/api/settings/env-config")
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(Path(data["env_path"]).resolve(), (workspace / ".env").resolve())
+            category_ids = [c["id"] for c in data["categories"]]
+            self.assertIn("browser_web", category_ids)
+            self.assertIn("memory", category_ids)
+
+            patch_res = self.client.patch(
+                "/api/settings/env-config",
+                json={"values": {"browser_enabled": False, "memory_tiered_recall_enabled": True}},
+            )
+            self.assertEqual(patch_res.status_code, 200)
+            patched = patch_res.json()
+            browser_fields = next(c for c in patched["categories"] if c["id"] == "browser_web")["fields"]
+            browser_enabled = next(f for f in browser_fields if f["id"] == "browser_enabled")
+            self.assertFalse(browser_enabled["value"])
+            memory_fields = next(c for c in patched["categories"] if c["id"] == "memory")["fields"]
+            tiered = next(f for f in memory_fields if f["id"] == "memory_tiered_recall_enabled")
+            self.assertTrue(tiered["value"])
+
+            env_text = (workspace / ".env").read_text(encoding="utf-8")
+            self.assertIn("BROWSER_ENABLED=false", env_text.replace(" ", ""))
+            self.assertIn("MEMORY_TIERED_RECALL_ENABLED=true", env_text.replace(" ", ""))
+
+            reset_settings()
+            from agent.config import get_settings
+
+            settings = get_settings()
+            self.assertFalse(settings.browser_enabled)
+            self.assertTrue(settings.memory_tiered_recall_enabled)
+
+    def test_env_config_patch_rejects_unknown_field(self) -> None:
+        res = self.client.patch(
+            "/api/settings/env-config",
+            json={"values": {"not_a_real_field": True}},
+        )
+        self.assertEqual(res.status_code, 400)
+
     def test_session_attach(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             file_path = Path(tmp) / "note.txt"
@@ -336,7 +543,7 @@ class TestDesktopApi(unittest.TestCase):
         with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
             instance = mock_loop_cls.return_value
 
-            def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+            def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
                 if memory is not None:
                     memory.messages.append({"role": "user", "content": goal})
                     memory.events.append(AgentEvent(type="final", content="done", metadata={}))
@@ -364,7 +571,7 @@ class TestDesktopApi(unittest.TestCase):
             state=GoalState.Active,
         )
 
-        def fake_stream(goal_text, memory=None, *, resume=False, plan_mode=False):
+        def fake_stream(goal_text, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
             assert memory is not None
             memory.messages.append({"role": "user", "content": goal_text})
             memory.events.append(AgentEvent(type="final", content="done", metadata={}))
@@ -402,7 +609,7 @@ class TestDesktopApi(unittest.TestCase):
             step=1,
         )
 
-        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False):
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
             assert memory is not None
             memory.messages.append({"role": "user", "content": goal})
             memory.pending = pending
@@ -613,9 +820,128 @@ class TestDesktopApi(unittest.TestCase):
         self.assertIsNotNone(runtime.memory.cancel_event)
         self.assertTrue(runtime.memory.cancel_event.is_set())
 
+    def test_chat_cancel_clears_pending(self) -> None:
+        from agent.desktop import chat as chat_mod
+        from agent.memory import PendingInteraction
+
+        runtime = chat_mod.create_draft_runtime()
+        sid = runtime.memory.session_id
+        chat_mod._runtimes[sid] = runtime
+        runtime.memory.pending = PendingInteraction(
+            kind="step_limit",
+            tool_call={"max_steps": 15},
+            step=15,
+        )
+
+        res = self.client.post("/api/chat/cancel", json={"session_id": sid})
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(runtime.memory.pending)
+
+    def test_chat_stream_clears_pending_on_new_message(self) -> None:
+        from agent.desktop import chat as chat_mod
+        from agent.memory import AgentEvent, PendingInteraction
+
+        pending = PendingInteraction(
+            kind="approval",
+            tool_call={"name": "run_command", "arguments": {"command": "echo hi"}},
+            step=1,
+        )
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
+            assert memory is not None
+            assert memory.pending is None
+            yield AgentEvent(type="final", content="ok", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            mock_loop_cls.return_value.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value="sess-clear-pending"):
+                    runtime = chat_mod.create_draft_runtime()
+                    sid = runtime.memory.session_id
+                    chat_mod._runtimes[sid] = runtime
+                    runtime.memory.pending = pending
+                    res = self.client.post(
+                        "/api/chat/stream",
+                        json={"message": "continue with something else", "session_id": sid},
+                    )
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(runtime.memory.pending)
+
     def test_chat_cancel_unknown_session(self) -> None:
         res = self.client.post("/api/chat/cancel", json={"session_id": "missing-session"})
         self.assertEqual(res.status_code, 404)
+
+    def test_chat_stream_stores_client_locale(self) -> None:
+        session_id = f"sess-locale-{uuid.uuid4().hex[:8]}"
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
+            assert memory is not None
+            self.assertEqual(memory.client_locale, "zh")
+            yield AgentEvent(type="final", content="ok", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            mock_loop_cls.return_value.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value=session_id):
+                    res = self.client.post(
+                        "/api/chat/stream",
+                        json={"message": "hello", "locale": "zh"},
+                    )
+        self.assertEqual(res.status_code, 200)
+
+    def test_settings_patch_max_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            with patch("agent.config.get_settings") as mock_get:
+                from agent.config import Settings
+
+                settings = Settings(workspace_root=workspace, max_steps=15)
+                mock_get.return_value = settings
+                with patch("agent.config.update_settings") as mock_update:
+                    def _apply(updates):
+                        if "max_steps" in updates:
+                            settings.max_steps = int(updates["max_steps"])
+
+                    mock_update.side_effect = _apply
+                    res = self.client.patch("/api/settings", json={"max_steps": 25})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["max_steps"], 25)
+
+    def test_chat_step_limit_resume_with_extra_steps(self) -> None:
+        session_id = f"sess-step-extra-{uuid.uuid4().hex[:8]}"
+        pending = PendingInteraction(
+            kind="step_limit",
+            tool_call={"max_steps": 15},
+            step=15,
+        )
+
+        def fake_stream(goal, memory=None, *, resume=False, plan_mode=False, goal_mode=False):
+            if not resume:
+                assert memory is not None
+                memory.pending = pending
+                yield AgentEvent(type="step_limit", content="limit", metadata={"step": 15})
+            else:
+                assert memory is not None
+                assert memory.pending is None
+                yield AgentEvent(type="final", content="continued", metadata={})
+
+        with patch("agent.desktop.chat.AgentLoop") as mock_loop_cls:
+            instance = mock_loop_cls.return_value
+            instance.max_steps = 15
+            instance.run_stream.side_effect = fake_stream
+            with patch("agent.desktop.chat.build_agent_registry"):
+                with patch("agent.desktop.chat.new_session_id", return_value=session_id):
+                    self.client.post(
+                        "/api/chat/stream",
+                        json={"message": "long task"},
+                    )
+                    resume_res = self.client.post(
+                        "/api/chat/resume",
+                        json={"session_id": session_id, "approved": True, "extra_steps": 10},
+                    )
+        self.assertEqual(resume_res.status_code, 200)
+        self.assertEqual(instance.max_steps, 25)
+        self.assertIn("final", resume_res.text)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,9 @@ class TestSessionCustomization(unittest.TestCase):
                 mock_settings.return_value.resolve_workspace.return_value = workspace
 
                 mem = TaskMemory(session_id="sess-plain", title="Plain")
+                # Sessions without any conversation content are intentionally dropped,
+                # so add a message before asserting the customisation fields stay null.
+                mem.add_user_message("hello")
                 save_session(mem)
                 loaded = load_session("sess-plain")
                 assert loaded is not None

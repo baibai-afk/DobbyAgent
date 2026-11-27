@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -16,6 +18,8 @@ from agent.multi.roles import (
 )
 from agent.registry_factory import build_subagent_registry
 from agent.tool_runner import ApprovalCallback
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -59,12 +63,18 @@ def _emit_parent_event(parent: TaskMemory, event: AgentEvent) -> None:
         sink(event)
 
 
-def _subagent_metadata(role: str, **extra: object) -> dict[str, object]:
+def _subagent_locale(mem: TaskMemory) -> str:
+    from agent.i18n.messages import normalize_locale
+
+    return normalize_locale(getattr(mem, "client_locale", "en"))
+
+
+def _subagent_metadata(role: str, *, locale: str = "en", **extra: object) -> dict[str, object]:
     normalized = normalize_role(role)
     meta: dict[str, object] = {
         "role": normalized,
-        "display_name": role_display_name(normalized),
-        "role_description": role_description(normalized),
+        "display_name": role_display_name(normalized, locale),
+        "role_description": role_description(normalized, locale),
     }
     meta.update(extra)
     return meta
@@ -135,7 +145,16 @@ def _child_event_sink(
     run_id: str | None = None,
 ) -> Callable[[AgentEvent], None]:
     def sink(child_event: AgentEvent) -> None:
-        if child_event.type not in {"thought", "tool_call", "tool_result", "final", "error"}:
+        forwardable = child_event.type in {
+            "thought",
+            "tool_call",
+            "tool_result",
+            "final",
+            "error",
+        }
+        # A blocked approval/ask_user is reported as a plain notice; without this
+        # exemption the parent timeline showed nothing about why the child died.
+        if not forwardable and not child_event.metadata.get("subagent_blocked"):
             return
         wrapped = AgentEvent(
             type="subagent_step",
@@ -173,7 +192,7 @@ def _execute_coder_cli_subagent(
         done_event = AgentEvent(
             type="subagent_done",
             content=detail,
-            metadata=_subagent_metadata(role, depth=depth, success=False),
+            metadata=_subagent_metadata(role, locale=_subagent_locale(parent_memory), depth=depth, success=False),
         )
         _record_subagent_event(parent_memory, buffer, done_event)
         return (
@@ -196,6 +215,8 @@ def _execute_coder_cli_subagent(
         active_model=model or parent_memory.active_model,
         current_subagent_run_id=effective_run_id,
         subagent_role=role,
+        # Child events surface in the parent timeline, so keep the user's language.
+        client_locale=getattr(parent_memory, "client_locale", "en"),
     )
 
     child_trace_id: str | None = None
@@ -218,6 +239,7 @@ def _execute_coder_cli_subagent(
         content=task,
         metadata=_subagent_metadata(
             role,
+            locale=_subagent_locale(parent_memory),
             depth=depth,
             model=model or parent_memory.active_model,
             run_id=child_trace_id or effective_run_id,
@@ -256,6 +278,7 @@ def _execute_coder_cli_subagent(
         content=summary[:200],
         metadata=_subagent_metadata(
             role,
+            locale=_subagent_locale(parent_memory),
             depth=depth,
             success=ok,
             run_id=child_trace_id or effective_run_id,
@@ -291,7 +314,7 @@ def _execute_subagent(
         done_event = AgentEvent(
             type="subagent_done",
             content=error,
-            metadata=_subagent_metadata(role, depth=depth, success=False),
+            metadata=_subagent_metadata(role, locale=_subagent_locale(parent_memory), depth=depth, success=False),
         )
         _record_subagent_event(parent_memory, buffer, done_event)
         return (
@@ -335,6 +358,14 @@ def _execute_subagent(
         current_subagent_run_id=effective_run_id,
         subagent_agent_id=agent_id,
         subagent_role=role,
+        client_locale=getattr(parent_memory, "client_locale", "en"),
+        # Inherit approvals the user already granted in this session. Without
+        # this a sub-agent re-requests approval for run_command/write_file, has
+        # no way to ask, and dies mid-task even though the parent was allowed.
+        trusted_tools=set(getattr(parent_memory, "trusted_tools", ()) or ()),
+        trust_non_whitelist_commands=bool(
+            getattr(parent_memory, "trust_non_whitelist_commands", False)
+        ),
     )
     sub_mem.messages.append({
         "role": "system",
@@ -362,6 +393,7 @@ def _execute_subagent(
         content=task,
         metadata=_subagent_metadata(
             role,
+            locale=_subagent_locale(parent_memory),
             depth=depth,
             model=model or parent_memory.active_model,
             run_id=child_trace_id or effective_run_id,
@@ -388,10 +420,21 @@ def _execute_subagent(
         subagent_mode=True,
     )
 
+    # Wall-clock budget: a stuck subagent used to hang the whole parent turn
+    # (and, when spawned in parallel, the entire batch). Stop consuming the
+    # child stream once the budget is spent and keep whatever it produced.
+    budget_s = int(getattr(settings, "subagent_timeout_s", 0) or 0)
+    deadline = time.monotonic() + budget_s if budget_s > 0 else None
+    timed_out = False
+    stream = loop.run_subagent_stream(task, sub_mem)
     try:
-        for event in loop.run_subagent_stream(task, sub_mem):
+        for event in stream:
             child_sink(event)
-    except Exception as exc:
+            if deadline is not None and time.monotonic() > deadline:
+                timed_out = True
+                break
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
+        logger.exception("subagent %s run failed", role)
         result = SubagentResult(
             role=role,
             task=task,
@@ -404,16 +447,71 @@ def _execute_subagent(
         done_event = AgentEvent(
             type="subagent_done",
             content=result.error or "Subagent failed",
-            metadata=_subagent_metadata(role, depth=depth, success=False),
+            metadata=_subagent_metadata(role, locale=_subagent_locale(parent_memory), depth=depth, success=False),
+        )
+        _record_subagent_event(parent_memory, buffer, done_event)
+        return result, buffer, sub_mem
+    finally:
+        # Generators expose close(); duck-typed stand-ins in tests may not.
+        close_stream = getattr(stream, "close", None)
+        if callable(close_stream):
+            close_stream()
+
+    if timed_out:
+        from agent.i18n.messages import agent_msg
+
+        partial = (sub_mem.infer_final_answer() or "").strip()
+        note = agent_msg(
+            "subagent_timeout",
+            _subagent_locale(parent_memory),
+            seconds=budget_s,
+        )
+        summary = f"{note}\n{partial}".strip() if partial else note
+        result = SubagentResult(
+            role=role,
+            task=task,
+            success=False,
+            summary=summary[: settings.tool_result_max_chars],
+            error=note,
+            buffer=buffer,
+            run_id=child_trace_id or effective_run_id,
+        )
+        done_event = AgentEvent(
+            type="subagent_done",
+            content=note,
+            metadata=_subagent_metadata(
+                role,
+                locale=_subagent_locale(parent_memory),
+                depth=depth,
+                success=False,
+                timeout=True,
+                run_id=child_trace_id or effective_run_id,
+            ),
         )
         _record_subagent_event(parent_memory, buffer, done_event)
         return result, buffer, sub_mem
 
     if sub_mem.pending is not None:
-        summary = "Subagent paused waiting for user interaction."
-        success = False
+        from agent.i18n.messages import agent_msg
+
+        pending = sub_mem.pending
+        call = pending.tool_call if isinstance(pending.tool_call, dict) else {}
+        tool_name = str(call.get("name") or "")
+        key = (
+            "subagent_needs_input"
+            if pending.kind == "ask_user"
+            else "subagent_needs_approval"
+        )
+        note = agent_msg(key, _subagent_locale(parent_memory), tool=tool_name or "?")
+        # Keep whatever the sub-agent already produced. Dropping it is why the
+        # parent used to see nothing but "paused" and retry blindly.
+        partial = (sub_mem.infer_final_answer() or "").strip()
+        summary = f"{note}\n{partial}".strip() if partial else note
+        blocked_reason = note
         raw_summary = summary
+        success = False
     else:
+        blocked_reason = None
         raw_summary = sub_mem.infer_final_answer()
         hit_step_limit = any(event.type == "step_limit" for event in sub_mem.events)
         if raw_summary and hit_step_limit and sub_mem.get_final_answer() is None:
@@ -425,14 +523,20 @@ def _execute_subagent(
 
     from agent.multi.handoff import parse_handoff
 
-    handoff = parse_handoff(raw_summary if success else summary)
-    summary = _truncate(str(handoff.get("summary") or summary), settings.tool_result_max_chars)
+    # A failed run must not advertise a handoff: parse_handoff stamps any
+    # non-empty text as status="done", which contradicted success=False and
+    # misled the parent into treating a blocked child as finished.
+    handoff = parse_handoff(raw_summary) if success else None
+    if handoff is not None:
+        summary = _truncate(str(handoff.get("summary") or summary), settings.tool_result_max_chars)
+    else:
+        summary = _truncate(summary, settings.tool_result_max_chars)
     result = SubagentResult(
         role=role,
         task=task,
         success=success,
         summary=summary,
-        error=None if success else "Subagent did not produce a final answer.",
+        error=None if success else (blocked_reason or "Subagent did not produce a final answer."),
         buffer=buffer,
         run_id=child_trace_id or effective_run_id,
         handoff=handoff,
@@ -443,6 +547,7 @@ def _execute_subagent(
         content=summary[:200],
         metadata=_subagent_metadata(
             role,
+            locale=_subagent_locale(parent_memory),
             depth=depth,
             success=success,
             run_id=child_trace_id or effective_run_id,
@@ -580,8 +685,14 @@ def format_spawn_output(results: list[SubagentResult], parent: TaskMemory) -> st
         if result.success:
             lines.append(f"[{result.role}] {result.summary}")
         else:
-            lines.append(f"[{result.role}] FAILED: {result.error or result.summary}")
-        if isinstance(result.handoff, dict) and result.handoff:
+            detail = result.error or result.summary
+            lines.append(f"[{result.role}] FAILED: {detail}")
+            # Keep what the child actually finished; the failure reason alone
+            # leaves the parent with nothing to build on.
+            partial = (result.summary or "").strip()
+            if partial and partial != (result.error or "").strip():
+                lines.append(f"[{result.role}] partial output: {partial}")
+        if result.success and isinstance(result.handoff, dict) and result.handoff:
             lines.append("--- Handoff (JSON) ---")
             lines.append(format_handoff_json(result.handoff))
     if results and results[0].run_id:

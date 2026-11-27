@@ -158,7 +158,7 @@ Message bus:
         if raw.startswith("```"):
             raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
         data = json.loads(raw)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
         return ArbitrationResult(
             consensus="Arbitration failed; review subagent summaries manually.",
             conflicts=conflicts,

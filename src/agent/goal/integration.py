@@ -66,7 +66,9 @@ def accumulate_subagent_usage(parent: TaskMemory, sub_memories: list[TaskMemory]
 
 
 def inject_continuation_prompt(memory: TaskMemory, goal: SessionGoal) -> None:
-    memory.add_user_message(CONTINUATION_PROMPT.format(description=goal.description))
+    memory.add_user_message(
+        CONTINUATION_PROMPT.format(description=goal.description), internal=True
+    )
     memory.invalidate_llm_view()
 
 

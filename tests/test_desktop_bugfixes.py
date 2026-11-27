@@ -1,10 +1,17 @@
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from agent.config import reset_settings
-from agent.desktop.chat import SessionBusyError, SessionRuntime, claim_runtime_run
+from agent.desktop.chat import (
+    SessionBusyError,
+    SessionRuntime,
+    claim_runtime_run,
+    prepare_runtime_for_turn,
+)
 from agent.loop import AgentLoop
 from agent.memory import AgentEvent, PendingInteraction, TaskMemory
 from agent.tools.base import ToolRegistry
@@ -74,6 +81,22 @@ class TestClaimRuntime(unittest.TestCase):
         claim_runtime_run(runtime)
         with self.assertRaises(SessionBusyError):
             claim_runtime_run(runtime)
+
+    def test_prepare_runtime_cancel_replace(self) -> None:
+        mem = TaskMemory(session_id="replace")
+        runtime = SessionRuntime(memory=mem, agent=MagicMock())
+        prepare_runtime_for_turn(runtime)
+        self.assertTrue(runtime.running)
+
+        def release_worker() -> None:
+            time.sleep(0.08)
+            with runtime.lock:
+                runtime.running = False
+
+        threading.Thread(target=release_worker, daemon=True).start()
+        prepare_runtime_for_turn(runtime, wait_timeout=2.0)
+        self.assertTrue(runtime.running)
+        self.assertFalse(runtime.memory.cancel_event.is_set())
 
 
 class TestEmptyResponseNotFinal(unittest.TestCase):

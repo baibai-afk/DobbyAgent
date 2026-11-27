@@ -15,8 +15,15 @@ from agent.ingest.inbox import Attachment
 from agent.reasoning.plan import PlanNode
 
 
-def _serialize_plan(nodes: list[PlanNode], reasoning: str, *, total_steps: int = 0) -> str | None:
-    if not nodes:
+def _serialize_plan(
+    nodes: list[PlanNode],
+    reasoning: str,
+    *,
+    total_steps: int = 0,
+    deferred: bool = False,
+    plan_mode_turn: bool = False,
+) -> str | None:
+    if not nodes and not deferred:
         return None
     payload: dict[str, Any] = {
         "reasoning": reasoning,
@@ -24,22 +31,27 @@ def _serialize_plan(nodes: list[PlanNode], reasoning: str, *, total_steps: int =
     }
     if total_steps > 0:
         payload["total_steps"] = total_steps
+    if deferred:
+        payload["deferred"] = True
+        payload["plan_mode_turn"] = plan_mode_turn
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _deserialize_plan(data: str | None) -> tuple[list[PlanNode], str, int]:
+def _deserialize_plan(data: str | None) -> tuple[list[PlanNode], str, int, bool, bool]:
     if not data:
-        return [], "", 0
+        return [], "", 0, False, False
     payload = json.loads(data)
     if not isinstance(payload, dict):
-        return [], "", 0
+        return [], "", 0, False, False
     nodes = [
         PlanNode.from_dict(item)
         for item in payload.get("nodes", [])
         if isinstance(item, dict)
     ]
     total = int(payload.get("total_steps", 0) or 0)
-    return nodes, str(payload.get("reasoning", "")), total
+    deferred = bool(payload.get("deferred"))
+    plan_mode_turn = bool(payload.get("plan_mode_turn"))
+    return nodes, str(payload.get("reasoning", "")), total, deferred, plan_mode_turn
 
 
 def _migrate_schema(conn: sqlite3.Connection) -> None:
@@ -64,6 +76,26 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE session_meta ADD COLUMN prompt_profile TEXT")
     if "output_format" not in columns:
         conn.execute("ALTER TABLE session_meta ADD COLUMN output_format TEXT")
+    if "trusted_tools_json" not in columns:
+        conn.execute(
+            "ALTER TABLE session_meta ADD COLUMN trusted_tools_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "trust_non_whitelist_commands" not in columns:
+        conn.execute(
+            "ALTER TABLE session_meta ADD COLUMN trust_non_whitelist_commands INTEGER NOT NULL DEFAULT 0"
+        )
+
+    # One-off repair for databases written before PRAGMA foreign_keys was enabled:
+    # those can hold messages/events/session_meta rows whose parent session is gone,
+    # which then makes re-registering the same session id fail on the session_meta
+    # primary key. Guarded by user_version so it never runs on the hot path again.
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+    if version < 1:
+        for table in ("messages", "events", "session_meta"):
+            conn.execute(
+                f"DELETE FROM {table} WHERE session_id NOT IN (SELECT id FROM sessions)"
+            )
+        conn.execute("PRAGMA user_version = 1")
 
 
 def _serialize_paor(memory: TaskMemory) -> str:
@@ -106,6 +138,22 @@ def _deserialize_attachments(data: str | None) -> list[Attachment]:
     if not isinstance(payload, list):
         return []
     return [Attachment.from_dict(item) for item in payload if isinstance(item, dict)]
+
+
+def _serialize_trusted_tools(tools: set[str]) -> str:
+    return json.dumps(sorted(tools), ensure_ascii=False)
+
+
+def _deserialize_trusted_tools(data: str | None) -> set[str]:
+    if not data:
+        return set()
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return set()
+    if not isinstance(payload, list):
+        return set()
+    return {str(item) for item in payload if str(item).strip()}
 
 
 def _serialize_pending(pending: PendingInteraction | None) -> str | None:
@@ -156,6 +204,10 @@ def _db() -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(_db_path())
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    # The schema declares ON DELETE CASCADE on messages/events/session_meta, but
+    # SQLite only enforces it when this pragma is on for the connection. Without
+    # it, deleting a session left orphan child rows behind.
+    conn.execute("PRAGMA foreign_keys=ON")
     try:
         yield conn
         conn.commit()
@@ -195,6 +247,15 @@ def init_db() -> None:
                 tool_failures TEXT NOT NULL DEFAULT '{}',
                 FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
+            -- Hot paths: loading a session replays messages/events ordered by idx,
+            -- and the session list is sorted by updated_at DESC. Without indexes
+            -- these become full scans once the history grows.
+            CREATE INDEX IF NOT EXISTS idx_messages_session_idx
+                ON messages(session_id, idx);
+            CREATE INDEX IF NOT EXISTS idx_events_session_idx
+                ON events(session_id, idx);
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+                ON sessions(updated_at DESC);
             """
         )
         _migrate_schema(conn)
@@ -221,6 +282,8 @@ def new_session_id() -> str:
 
 
 def session_has_content(memory: TaskMemory) -> bool:
+    if memory.pending is not None:
+        return True
     for msg in memory.messages:
         if msg.get("role") == "user" and str(msg.get("content", "")).strip():
             return True
@@ -256,6 +319,17 @@ def _session_row_has_content(conn: sqlite3.Connection, session_id: str) -> bool:
     return False
 
 
+def _purge_session_rows(conn: sqlite3.Connection, session_id: str) -> None:
+    """Delete a session together with every child row it owns.
+
+    Cascades handle this on databases created with ``PRAGMA foreign_keys=ON``,
+    but we delete explicitly anyway so behaviour is identical on legacy files.
+    """
+    for table in ("messages", "events", "session_meta"):
+        conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
+    conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+
+
 def purge_empty_sessions(*, grace_seconds: float = 86400.0) -> int:
     init_db()
     removed = 0
@@ -270,7 +344,7 @@ def purge_empty_sessions(*, grace_seconds: float = 86400.0) -> int:
                 continue
             if _session_row_has_content(conn, session_id):
                 continue
-            conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            _purge_session_rows(conn, session_id)
             removed += 1
     return removed
 
@@ -294,7 +368,7 @@ def register_draft_session(session_id: str, title: str = "新建任务") -> None
             (session_id, title, now, now),
         )
         conn.execute(
-            "INSERT INTO session_meta (session_id, subtasks, tool_failures) VALUES (?, '[]', '{}')",
+            "INSERT OR IGNORE INTO session_meta (session_id, subtasks, tool_failures) VALUES (?, '[]', '{}')",
             (session_id,),
         )
 
@@ -333,6 +407,75 @@ def list_sessions() -> list[dict[str, Any]]:
     return result
 
 
+def _snippet_from_payload(payload: str | None, query: str, *, radius: int = 60) -> str:
+    """Best-effort context window around a match inside a stored message."""
+    if not payload:
+        return ""
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    content = str(data.get("content") or "").strip()
+    if not content:
+        return ""
+    index = content.lower().find(query.lower())
+    if index < 0:
+        return content[: radius * 2].strip()
+    start = max(0, index - radius)
+    end = min(len(content), index + len(query) + radius)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(content) else ""
+    return f"{prefix}{content[start:end].strip()}{suffix}"
+
+
+def search_sessions(query: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Search session titles and message content.
+
+    A LIKE scan is enough here: the session table stays small, and this keeps
+    search working without an FTS index to migrate and maintain. The ``idx``
+    indexes from ``init_db`` keep each session's message lookup cheap.
+    """
+    text = (query or "").strip()
+    if not text:
+        return []
+    init_db()
+    pattern = f"%{text}%"
+    capped = max(1, min(int(limit or 20), 100))
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.title, s.updated_at,
+                   (SELECT m.payload FROM messages m
+                     WHERE m.session_id = s.id AND m.payload LIKE ?
+                     ORDER BY m.idx LIMIT 1) AS hit
+            FROM sessions s
+            WHERE s.title LIKE ?
+               OR EXISTS (
+                    SELECT 1 FROM messages m2
+                    WHERE m2.session_id = s.id AND m2.payload LIKE ?
+               )
+            ORDER BY s.updated_at DESC
+            LIMIT ?
+            """,
+            (pattern, pattern, pattern, capped),
+        ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "title": row["title"],
+            "updated_at": row["updated_at"],
+        }
+        snippet = _snippet_from_payload(row["hit"], text)
+        if snippet:
+            item["snippet"] = snippet
+        results.append(item)
+    return results
+
+
 def _derive_title_from_messages(conn: sqlite3.Connection, session_id: str) -> str | None:
     from agent.memory import title_from_user_text
 
@@ -362,7 +505,7 @@ def resolve_session_id(prefix: str) -> str:
 def delete_session(session_id: str) -> None:
     init_db()
     with _db() as conn:
-        conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        _purge_session_rows(conn, session_id)
 
 
 def update_session_title(session_id: str, title: str) -> None:
@@ -419,7 +562,7 @@ def load_session(session_id: str) -> TaskMemory | None:
             )
         ]
         meta = conn.execute(
-            "SELECT subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format FROM session_meta WHERE session_id = ?",
+            "SELECT subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format, trusted_tools_json, trust_non_whitelist_commands FROM session_meta WHERE session_id = ?",
             (session_id,),
         ).fetchone()
 
@@ -457,7 +600,11 @@ def load_session(session_id: str) -> TaskMemory | None:
         raw_attachments = meta["attachments_json"] if "attachments_json" in meta.keys() else "[]"
         mem.attachments = _deserialize_attachments(raw_attachments)
         raw_plan = meta["plan_json"] if "plan_json" in meta.keys() else None
-        mem.plan_nodes, mem.plan_reasoning, plan_total = _deserialize_plan(raw_plan)
+        mem.plan_nodes, mem.plan_reasoning, plan_total, plan_deferred, plan_mode_turn = _deserialize_plan(
+            raw_plan
+        )
+        mem.plan_deferred = plan_deferred
+        mem.plan_mode_turn = plan_mode_turn
         if plan_total > 0:
             mem.plan_total_steps = plan_total
         elif mem.plan_nodes:
@@ -472,16 +619,35 @@ def load_session(session_id: str) -> TaskMemory | None:
         raw_format = meta["output_format"] if "output_format" in meta.keys() else None
         if raw_format:
             mem.output_format = str(raw_format)
+        raw_trusted = meta["trusted_tools_json"] if "trusted_tools_json" in meta.keys() else "[]"
+        mem.trusted_tools = _deserialize_trusted_tools(raw_trusted)
+        if "trust_non_whitelist_commands" in meta.keys():
+            mem.trust_non_whitelist_commands = bool(meta["trust_non_whitelist_commands"])
     return mem
 
 
+def _strip_ephemeral_client_context(memory: TaskMemory) -> None:
+    if not memory.messages or memory.messages[0].get("role") != "system":
+        return
+    from agent.prompts.client_context import format_client_context_block
+
+    block = format_client_context_block(memory.client_context)
+    if not block:
+        return
+    content = str(memory.messages[0].get("content", ""))
+    needle = f"\n{block}\n"
+    if needle in content:
+        memory.messages[0]["content"] = content.replace(needle, "\n", 1)
+
+
 def save_session(memory: TaskMemory, *, force: bool = False) -> None:
+    _strip_ephemeral_client_context(memory)
     if not session_has_content(memory):
         if memory.session_id:
             init_db()
             with _db() as conn:
                 if not _session_row_has_content(conn, memory.session_id):
-                    conn.execute("DELETE FROM sessions WHERE id = ?", (memory.session_id,))
+                    _purge_session_rows(conn, memory.session_id)
         return
 
     if not memory.session_id:
@@ -544,8 +710,8 @@ def save_session(memory: TaskMemory, *, force: bool = False) -> None:
 
         conn.execute(
             """
-            INSERT INTO session_meta (session_id, subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO session_meta (session_id, subtasks, tool_failures, pending_json, resume_step, loaded_skills_json, goal_json, attachments_json, plan_json, paor_json, prompt_profile, output_format, trusted_tools_json, trust_non_whitelist_commands)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
                 subtasks = excluded.subtasks,
                 tool_failures = excluded.tool_failures,
@@ -557,7 +723,9 @@ def save_session(memory: TaskMemory, *, force: bool = False) -> None:
                 plan_json = excluded.plan_json,
                 paor_json = excluded.paor_json,
                 prompt_profile = excluded.prompt_profile,
-                output_format = excluded.output_format
+                output_format = excluded.output_format,
+                trusted_tools_json = excluded.trusted_tools_json,
+                trust_non_whitelist_commands = excluded.trust_non_whitelist_commands
             """,
             (
                 session_id,
@@ -572,10 +740,14 @@ def save_session(memory: TaskMemory, *, force: bool = False) -> None:
                     memory.plan_nodes,
                     memory.plan_reasoning,
                     total_steps=memory.plan_total_steps,
+                    deferred=memory.plan_deferred,
+                    plan_mode_turn=memory.plan_mode_turn,
                 ),
                 _serialize_paor(memory),
                 memory.prompt_profile,
                 memory.output_format,
+                _serialize_trusted_tools(memory.trusted_tools),
+                int(bool(memory.trust_non_whitelist_commands)),
             ),
         )
 
@@ -588,6 +760,48 @@ def get_session_detail(session_id: str) -> dict[str, Any] | None:
     if memory is None:
         return None
     return get_session_detail_from_memory(memory)
+
+
+def sync_session_state(session_id: str, after: int = 0) -> dict[str, Any] | None:
+    """Incremental session sync for SSE recovery (events after index `after`)."""
+    try:
+        from agent.desktop.chat import get_runtime
+    except ImportError:
+        get_runtime = None  # type: ignore[assignment,misc]
+
+    runtime = get_runtime(session_id) if get_runtime is not None else None
+    if runtime is not None:
+        memory = runtime.memory
+        all_events = memory.events
+        tail = all_events[max(0, after) :]
+        return {
+            "session_id": session_id,
+            "title": memory.title,
+            "running": bool(runtime.running),
+            "pending": _pending_public(memory.pending),
+            "event_count": len(all_events),
+            "events": [
+                {"type": e.type, "content": e.content, "metadata": e.metadata}
+                for e in tail
+            ],
+        }
+
+    memory = load_session(session_id)
+    if memory is None:
+        return None
+    all_events = memory.events
+    tail = all_events[max(0, after) :]
+    return {
+        "session_id": session_id,
+        "title": memory.title,
+        "running": False,
+        "pending": _pending_public(memory.pending),
+        "event_count": len(all_events),
+        "events": [
+            {"type": e.type, "content": e.content, "metadata": e.metadata}
+            for e in tail
+        ],
+    }
 
 
 def get_session_detail_from_memory(memory: TaskMemory) -> dict[str, Any]:
@@ -705,19 +919,38 @@ def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None
     tool_call = pending.tool_call or {}
     arguments = tool_call.get("arguments", {}) or {}
     warning = None
+    approval_reason = None
+    approval_risk = None
+    approval_trust_scope = None
     tool_name = tool_call.get("name")
-    if pending.kind == "approval" and tool_name == "run_command":
+    if pending.kind == "approval" and tool_name:
         try:
-            from agent.approval import command_risk_warning
+            from agent.approval import (
+                approval_context,
+                approval_trust_scope as resolve_trust_scope,
+                command_risk_warning,
+            )
 
-            warning = command_risk_warning(str(arguments.get("command", "")))
-        except Exception:
+            context = approval_context(str(tool_name))
+            approval_reason = context["reason"]
+            approval_risk = context["risk"]
+            approval_trust_scope = resolve_trust_scope(str(tool_name))
+            if tool_name == "run_command":
+                warning = command_risk_warning(str(arguments.get("command", "")))
+        except Exception:  # noqa: BLE001 - intentional fallback
             warning = None
     if pending.kind == "skill_proposal":
         return {
             "type": "paused",
             "kind": pending.kind,
             "arguments": tool_call if isinstance(tool_call, dict) else {},
+        }
+    if pending.kind == "step_limit":
+        arguments = tool_call if isinstance(tool_call, dict) else {}
+        return {
+            "type": "paused",
+            "kind": pending.kind,
+            "arguments": arguments,
         }
     if pending.kind == "approval" and tool_name == "spawn_subagents":
         from agent.tools.spawn_subagent import coder_tasks_from_arguments
@@ -729,6 +962,20 @@ def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None
                 "coder_tasks": coder_tasks,
                 "count": len(coder_tasks),
             }
+    if pending.kind == "ask_user":
+        from agent.tools.ask_user import normalize_ask_user_arguments, summarize_ask_user_arguments
+
+        normalized = normalize_ask_user_arguments(arguments)
+        if normalized:
+            arguments = normalized
+        return {
+            "type": "paused",
+            "kind": pending.kind,
+            "tool": tool_name,
+            "arguments": arguments,
+            "question": summarize_ask_user_arguments(arguments) or None,
+            "warning": warning,
+        }
     return {
         "type": "paused",
         "kind": pending.kind,
@@ -736,4 +983,7 @@ def _pending_public(pending: PendingInteraction | None) -> dict[str, Any] | None
         "arguments": arguments if isinstance(arguments, dict) else {},
         "question": arguments.get("question") if isinstance(arguments, dict) else None,
         "warning": warning,
+        "reason": approval_reason,
+        "risk": approval_risk,
+        "trust_scope": approval_trust_scope,
     }

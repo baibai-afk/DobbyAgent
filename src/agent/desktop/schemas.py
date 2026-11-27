@@ -13,6 +13,8 @@ class ChatStreamRequest(BaseModel):
     resume: bool = False
     goal_mode: bool = False
     plan_mode: bool = False
+    client_context: dict[str, Any] | None = None
+    locale: Literal["en", "zh"] = "en"
 
 
 class ChatResumeRequest(BaseModel):
@@ -20,6 +22,8 @@ class ChatResumeRequest(BaseModel):
     approved: bool | None = None
     answer: str | None = None
     trust_tool: bool = False
+    trust_all_commands: bool = False
+    extra_steps: int = 0
 
 
 class ChatCancelRequest(BaseModel):
@@ -96,6 +100,24 @@ class SettingsPatchRequest(BaseModel):
     skills_auto_create_confirm: bool | None = None
     subagent_max_parallel: int | None = None
     vision_model: str | None = None
+    browser_enabled: bool | None = None
+    browser_headless: bool | None = None
+    browser_trusted_hosts: str | None = None
+    browser_block_media: bool | None = None
+    web_search_enabled: bool | None = None
+    chrome_devtools_enabled: bool | None = None
+    chrome_devtools_browser_url: str | None = None
+    max_steps: int | None = None
+    step_limit_enabled: bool | None = None
+    require_tool_approval: bool | None = None
+    approval_auto_allow_file_edits: bool | None = None
+    session_trust_approvals: bool | None = None
+    http_require_approval: bool | None = None
+    command_whitelist: str | None = None
+
+
+class EnvConfigPatchRequest(BaseModel):
+    values: dict[str, bool | int | float | str]
 
 
 class BrowserNavigateRequest(BaseModel):
@@ -118,10 +140,15 @@ class TestModelRequest(BaseModel):
     model: str
     api_base: str | None = None
     api_key: str | None = None
+    locale: str | None = None
 
 
 class MemoryExportRequest(BaseModel):
     filename: str | None = None
+
+
+class MemoryContentPatchRequest(BaseModel):
+    content: str
 
 
 class GoalActionRequest(BaseModel):

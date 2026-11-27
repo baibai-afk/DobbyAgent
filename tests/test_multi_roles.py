@@ -26,6 +26,7 @@ class TestMultiRoles(unittest.TestCase):
         self.assertIn("read_file", tools)
         self.assertIn("web_search", tools)
         self.assertIn("browser_navigate", tools)
+        self.assertIn("browser_hover", tools)
         self.assertNotIn("write_file", tools)
         self.assertNotIn("browser_click", tools)
         self.assertNotIn("spawn_subagent", tools)
@@ -89,6 +90,7 @@ class TestMultiRoles(unittest.TestCase):
 
     def test_mcp_blocked_for_explorer(self):
         self.assertFalse(mcp_allowed_for_role("explorer", "mcp_fs__write"))
+        self.assertTrue(mcp_allowed_for_role("explorer", "mcp_chrome_devtools__navigate"))
         self.assertTrue(mcp_allowed_for_role("coder", "mcp_fs__write"))
 
     def test_role_prompt_includes_task(self):

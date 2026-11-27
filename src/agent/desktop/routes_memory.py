@@ -7,7 +7,8 @@ from fastapi import APIRouter, HTTPException
 
 from agent.config import get_settings
 from agent.cross_memory import memory_path, read_memory
-from agent.desktop.schemas import MemoryExportRequest
+from agent.cross_memory import update_memory
+from agent.desktop.schemas import MemoryContentPatchRequest, MemoryExportRequest
 from agent.memory_system.cluster import run_clustering_job
 from agent.memory_system.export import export_memory_pack
 from agent.memory_system.meta import run_decay_maintenance
@@ -26,8 +27,16 @@ def api_memory_show() -> dict[str, Any]:
         "content": read_memory(),
         "vector_backend": settings.memory_vector_backend,
         "tiered_recall": settings.memory_tiered_recall_enabled,
+        "cross_memory_enabled": settings.cross_memory_enabled,
+        "memory_auto_recall": settings.memory_auto_recall,
         "stats": store.stats(),
     }
+
+
+@router.patch("/content")
+def api_memory_patch_content(body: MemoryContentPatchRequest) -> dict[str, Any]:
+    update_memory(body.content, append=False)
+    return api_memory_show()
 
 
 @router.post("/index")

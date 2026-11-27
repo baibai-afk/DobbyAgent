@@ -1,8 +1,11 @@
 from __future__ import annotations
+import logging
+
 
 from pathlib import Path
 from typing import Any
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agent.settings_store import load_stored_settings, mask_api_key, save_stored_settings
@@ -11,9 +14,10 @@ from agent.custom_models import (
     all_available_model_ids,
     get_custom_models,
     merge_custom_models_patch,
-    public_custom_models,
     remove_custom_model_id,
 )
+
+logger = logging.getLogger(__name__)
 
 AVAILABLE_MODELS = [
     "deepseek/deepseek-chat",
@@ -35,10 +39,18 @@ class Settings(BaseSettings):
     deepseek_api_key: str | None = None
 
     default_model: str = "deepseek/deepseek-chat"
-    workspace_root: Path = Path.cwd()
+    # default_factory, not a bare Path.cwd(): a class-level default is evaluated
+    # once at import time, so every later Settings() would point at whatever the
+    # cwd was when the module was first imported.
+    workspace_root: Path = Field(default_factory=Path.cwd)
     max_steps: int = 15
-    llm_timeout: int = 60
-    llm_retries: int = 2
+    step_limit_enabled: bool = False
+    llm_timeout: int = 300
+    # Max seconds to wait for the FIRST byte of a response. A queued/hung endpoint
+    # would otherwise burn the whole llm_timeout before any feedback reaches the user.
+    # 0 disables the watchdog and keeps the old "wait until llm_timeout" behaviour.
+    llm_first_byte_timeout: int = 60
+    llm_retries: int = 1
     llm_stream_enabled: bool = True
     session_checkpoint_steps: int = 5
     prompt_include_skill_bodies: bool = False
@@ -48,6 +60,15 @@ class Settings(BaseSettings):
     memory_keep_turns: int = 8
     memory_compress_after_steps: int = 10
     tool_result_max_chars: int = 2000
+    tool_result_summarize_threshold: int = 3500
+    # Hard ceiling on what one request may carry to the model. Long single-turn
+    # tasks accumulate hundreds of assistant/tool messages that the turn-based
+    # compression can never fold away (one user turn == hundreds of steps), so
+    # without this the payload grows without bound and the endpoint stalls.
+    # 0 disables the ceiling.
+    context_max_chars: int = 80000
+    # Messages always kept verbatim at the tail when the ceiling is enforced.
+    context_keep_recent_messages: int = 40
     session_events_soft_limit: int = 400
     shell_timeout: int = 30
     http_enabled: bool = True
@@ -60,11 +81,24 @@ class Settings(BaseSettings):
     approval_auto_allow_file_edits: bool = True
     session_trust_approvals: bool = True
     command_whitelist: str = (
-        "python,py,pip,node,npm,dir,ls,type,cat,echo,findstr,where,wc,grep,rg,git"
+        "python,py,pip,pip3,node,npm,npx,yarn,pnpm,dir,ls,type,cat,echo,findstr,where,"
+        "wc,grep,rg,git,cd,chdir,pushd,popd,pytest,make,cargo,go,dotnet,uv,poetry,"
+        "ruff,mypy,tsc,vitest,jest,cmd,tree,more,head,tail,cls,ver"
     )
     docker_enabled: bool = True
     docker_image: str = "python:3.12-slim"
     docker_network: str = "none"
+    git_tools_enabled: bool = True
+    delivery_gate_enabled: bool = True
+    delivery_gate_reviewer_enabled: bool = True
+    # Hard cap on the one-shot pre-delivery review; exceeding it skips the review.
+    delivery_gate_review_timeout: int = 60
+    # Session token budget: 0 = unlimited. action ∈ warn | downgrade | stop.
+    session_token_budget: int = 0
+    session_budget_warn_pct: int = 80
+    session_budget_action: str = "warn"
+    # Hard deny for destructive shell/Python (never waveable via approval).
+    dangerous_command_block_enabled: bool = True
 
     operator_role: str = "standard"
     audit_enabled: bool = False
@@ -96,6 +130,8 @@ class Settings(BaseSettings):
     subagent_max_steps: int = 25
     subagent_max_depth: int = 2
     subagent_max_parallel: int = 3
+    # Wall-clock budget for one subagent run; 0 disables the cap.
+    subagent_timeout_s: int = 600
     multi_agent_bus_enabled: bool = False
     multi_agent_bus_persist: bool = False
     multi_agent_bus_max_messages: int = 200
@@ -124,6 +160,7 @@ class Settings(BaseSettings):
     browser_navigation_timeout_ms: int = 15_000
     browser_block_media: bool = True
     browser_idle_timeout_s: int = 600
+    browser_trusted_hosts: str = ""
     web_search_enabled: bool = True
     web_search_max_results: int = 3
     web_search_backends: str = "duckduckgo,bing,google"
@@ -138,13 +175,15 @@ class Settings(BaseSettings):
     edge_tts_voice: str = "zh-CN-XiaoxiaoNeural"
     collaborative_critic_model: str = "claude-3-5-sonnet-20241022"
 
-    trace_enabled: bool = False
+    trace_enabled: bool = True
     templates_enabled: bool = False
     cross_memory_enabled: bool = False
     memory_summary_max_chars: int = 500
-    routing_enabled: bool = False
-    routing_fast_model: str = "gpt-4o-mini"
-    routing_heavy_model: str = "gpt-4o"
+    routing_enabled: bool = True
+    # Empty = fall back to default_model. Routing is a no-op until a second
+    # model is actually named, so enabling it by default never swaps models.
+    routing_fast_model: str = ""
+    routing_heavy_model: str = ""
     routing_budget_block_pct: int = 80
     rag_enabled: bool = False
     rag_auto_index: bool = False
@@ -165,7 +204,9 @@ class Settings(BaseSettings):
     kb_search_max_chars: int = 2000
     incremental_compress_enabled: bool = True
     schema_trim_enabled: bool = True
-    schema_mcp_max_tools: int = 8
+    schema_intent_match_enabled: bool = True
+    schema_intent_min_score: float = 2.0
+    schema_mcp_max_tools: int = 12
     daily_token_limit: int = 0
 
     ingest_enabled: bool = True
@@ -179,7 +220,7 @@ class Settings(BaseSettings):
     memory_recall_max_chars: int = 800
     llm_memory_summarize_enabled: bool = False
     memory_vector_backend: str = "sqlite"
-    memory_tiered_recall_enabled: bool = False
+    memory_tiered_recall_enabled: bool = True
     memory_recall_new_sessions: bool = False
     memory_l1_top_k: int = 6
     memory_l2_top_k: int = 8
@@ -225,6 +266,12 @@ class Settings(BaseSettings):
     replan_max_count: int = 3
     replan_full_cooldown_steps: int = 2
 
+    task_complexity_auto_enabled: bool = True
+    task_complexity_moderate_threshold: int = 3
+    task_complexity_complex_threshold: int = 6
+    task_complexity_max_steps_moderate: int = 20
+    task_complexity_max_steps_complex: int = 30
+
     tool_schema_validation: bool = False
     math_tools_enabled: bool = True
     sqlite_tools_enabled: bool = False
@@ -248,6 +295,9 @@ class Settings(BaseSettings):
     def get_command_whitelist(self) -> list[str]:
         return [part.strip().lower() for part in self.command_whitelist.split(",") if part.strip()]
 
+    def get_browser_trusted_hosts(self) -> list[str]:
+        return [part.strip().lower() for part in self.browser_trusted_hosts.split(",") if part.strip()]
+
     def apply_api_keys(self) -> None:
         import os
 
@@ -266,7 +316,15 @@ class Settings(BaseSettings):
             except OSError:
                 pass
 
+    def loop_max_steps(self) -> int:
+        """Effective step cap for AgentLoop; 0 means unlimited."""
+        return self.max_steps if self.step_limit_enabled else 0
+
     def to_stored_dict(self) -> dict[str, Any]:
+        from agent.mcp.config import read_chrome_devtools_mcp_settings
+
+        stored = load_stored_settings(workspace=self.resolve_workspace())
+        chrome_enabled, chrome_url = read_chrome_devtools_mcp_settings()
         return {
             "openai_api_key": self.openai_api_key,
             "anthropic_api_key": self.anthropic_api_key,
@@ -274,16 +332,44 @@ class Settings(BaseSettings):
             "default_model": self.default_model,
             "workspace_root": str(self.workspace_root),
             "max_steps": self.max_steps,
+            "step_limit_enabled": self.step_limit_enabled,
+            "llm_timeout": self.llm_timeout,
+            "llm_first_byte_timeout": self.llm_first_byte_timeout,
+            "llm_retries": self.llm_retries,
+            "context_max_chars": self.context_max_chars,
+            "context_keep_recent_messages": self.context_keep_recent_messages,
             "shell_timeout": self.shell_timeout,
             "skills_auto_create": self.skills_auto_create,
             "skills_auto_create_confirm": self.skills_auto_create_confirm,
             "subagent_max_parallel": self.subagent_max_parallel,
+            "subagent_timeout_s": self.subagent_timeout_s,
+            "browser_enabled": self.browser_enabled,
+            "browser_headless": self.browser_headless,
+            "browser_trusted_hosts": self.browser_trusted_hosts,
+            "browser_block_media": self.browser_block_media,
+            "web_search_enabled": self.web_search_enabled,
+            "require_tool_approval": self.require_tool_approval,
+            "approval_auto_allow_file_edits": self.approval_auto_allow_file_edits,
+            "session_trust_approvals": self.session_trust_approvals,
+            "http_require_approval": self.http_require_approval,
+            "command_whitelist": self.command_whitelist,
+            "git_tools_enabled": self.git_tools_enabled,
+            "delivery_gate_enabled": self.delivery_gate_enabled,
+            "delivery_gate_reviewer_enabled": self.delivery_gate_reviewer_enabled,
+            "delivery_gate_review_timeout": self.delivery_gate_review_timeout,
+            "session_token_budget": self.session_token_budget,
+            "session_budget_warn_pct": self.session_budget_warn_pct,
+            "session_budget_action": self.session_budget_action,
+            "dangerous_command_block_enabled": self.dangerous_command_block_enabled,
+            "chrome_devtools_enabled": stored.get("chrome_devtools_enabled", chrome_enabled),
+            "chrome_devtools_browser_url": stored.get("chrome_devtools_browser_url") or chrome_url,
         }
 
     def to_public_dict(self) -> dict[str, Any]:
         from agent.mcp.manager import get_mcp_manager
         from agent.sandbox.docker_executor import is_docker_available
         from agent.skills.registry import get_skill_registry
+        from agent.tools.git import git_available as is_git_available
 
         mcp_servers: list[dict[str, Any]] = []
         try:
@@ -300,19 +386,38 @@ class Settings(BaseSettings):
                 for s in manager.server_statuses()
             ]
         except Exception:
-            pass
+            logger.debug("to_public_dict suppressed exception", exc_info=True)
 
         skills_count = len(get_skill_registry().list())
+        chrome_enabled, chrome_url = self.chrome_devtools_public_settings()
 
         return {
             "default_model": self.default_model,
             "workspace_root": str(self.resolve_workspace()),
             "max_steps": self.max_steps,
+            "step_limit_enabled": self.step_limit_enabled,
+            "llm_timeout": self.llm_timeout,
+            "llm_first_byte_timeout": self.llm_first_byte_timeout,
+            "context_max_chars": self.context_max_chars,
+            "context_keep_recent_messages": self.context_keep_recent_messages,
             "shell_timeout": self.shell_timeout,
             "models": AVAILABLE_MODELS,
             "require_tool_approval": self.require_tool_approval,
+            "approval_auto_allow_file_edits": self.approval_auto_allow_file_edits,
+            "session_trust_approvals": self.session_trust_approvals,
+            "http_require_approval": self.http_require_approval,
+            "command_whitelist": self.command_whitelist,
             "docker_enabled": self.docker_enabled,
             "docker_available": is_docker_available(),
+            "git_tools_enabled": self.git_tools_enabled,
+            "delivery_gate_enabled": self.delivery_gate_enabled,
+            "delivery_gate_reviewer_enabled": self.delivery_gate_reviewer_enabled,
+            "delivery_gate_review_timeout": self.delivery_gate_review_timeout,
+            "session_token_budget": self.session_token_budget,
+            "session_budget_warn_pct": self.session_budget_warn_pct,
+            "session_budget_action": self.session_budget_action,
+            "dangerous_command_block_enabled": self.dangerous_command_block_enabled,
+            "git_available": is_git_available(),
             "mcp_enabled": self.mcp_enabled,
             "skills_auto_match": self.skills_auto_match,
             "skills_auto_create": self.skills_auto_create,
@@ -336,6 +441,7 @@ class Settings(BaseSettings):
             "subagent_max_steps": self.subagent_max_steps,
             "subagent_max_depth": self.subagent_max_depth,
             "subagent_max_parallel": self.subagent_max_parallel,
+            "subagent_timeout_s": self.subagent_timeout_s,
             "coder_cli_enabled": self.coder_cli_enabled,
             "coder_cli_binary": self.coder_cli_binary,
             "schedule_enabled": self.schedule_enabled,
@@ -344,11 +450,15 @@ class Settings(BaseSettings):
             "schedule_max_job_runtime": self.schedule_max_job_runtime,
             "schedule_timezone": self.schedule_timezone,
             "browser_enabled": self.browser_enabled,
+            "browser_headless": self.browser_headless,
             "browser_block_media": self.browser_block_media,
+            "browser_trusted_hosts": self.browser_trusted_hosts,
             "browser_navigation_timeout_ms": self.browser_navigation_timeout_ms,
             "browser_idle_timeout_s": self.browser_idle_timeout_s,
             "web_search_enabled": self.web_search_enabled,
             "web_search_backends": self.web_search_backends,
+            "chrome_devtools_enabled": chrome_enabled,
+            "chrome_devtools_browser_url": chrome_url,
             "vision_model": self.vision_model,
             "effective_vision_model": self.effective_vision_model(),
             "image_model": self.image_model,
@@ -372,6 +482,19 @@ class Settings(BaseSettings):
             "recent_workspaces": get_recent_workspaces(),
         }
 
+    def chrome_devtools_public_settings(self) -> tuple[bool, str]:
+        from agent.mcp.config import read_chrome_devtools_mcp_settings
+
+        stored = load_stored_settings(workspace=self.resolve_workspace())
+        parsed_enabled, parsed_url = read_chrome_devtools_mcp_settings()
+        enabled = stored.get("chrome_devtools_enabled")
+        browser_url = stored.get("chrome_devtools_browser_url")
+        if enabled is None:
+            enabled = parsed_enabled
+        if not browser_url:
+            browser_url = parsed_url
+        return bool(enabled), str(browser_url)
+
 
 _settings: Settings | None = None
 RECENT_WORKSPACES_MAX = 8
@@ -382,6 +505,48 @@ def _validate_workspace_path(path: str | Path) -> Path:
     if not resolved.is_dir():
         raise ValueError(f"Workspace path is not a directory: {resolved}")
     return resolved
+
+
+DESKTOP_WORKSPACE_DIRNAME = "OrionWorkspace"
+
+
+def default_desktop_workspace() -> Path:
+    """Dedicated folder for agent output when nothing has been chosen yet.
+
+    Falling back to ``Path.cwd()`` means that launching the desktop app from a
+    source checkout makes every task artifact (scratch scripts, JSON dumps,
+    downloaded pages) land inside the repository and show up in ``git status``.
+    """
+    return Path.home() / DESKTOP_WORKSPACE_DIRNAME
+
+
+def looks_like_source_checkout(path: Path) -> bool:
+    """True when ``path`` is the root of a git working tree."""
+    try:
+        return (Path(path) / ".git").exists()
+    except OSError:
+        return False
+
+
+def ensure_default_workspace() -> Path:
+    """First desktop launch: use a dedicated folder instead of the process cwd.
+
+    Only acts when the user has never picked a workspace — an explicit choice,
+    even a suboptimal one, is never overridden. Returns the active workspace.
+    """
+    bootstrap = load_stored_settings()
+    if bootstrap.get("workspace_root"):
+        return Path(bootstrap["workspace_root"])
+
+    target = default_desktop_workspace()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.warning("Could not create default workspace %s; keeping cwd", target)
+        return Path.cwd()
+    save_stored_settings({**bootstrap, "workspace_root": str(target)})
+    logger.info("Default workspace initialised at %s", target)
+    return target
 
 
 def _push_recent_workspace(recents: list[str], workspace_path: Path) -> list[str]:
@@ -420,16 +585,80 @@ def _merge_stored_settings(settings: Settings) -> Settings:
         "deepseek_api_key",
         "default_model",
         "max_steps",
+        "step_limit_enabled",
+        "llm_timeout",
+        "llm_first_byte_timeout",
+        "llm_retries",
+        "context_max_chars",
+        "context_keep_recent_messages",
         "shell_timeout",
         "skills_auto_create",
         "skills_auto_create_confirm",
         "subagent_max_parallel",
+        "subagent_timeout_s",
+        "browser_enabled",
+        "browser_headless",
+        "browser_trusted_hosts",
+        "browser_block_media",
+        "web_search_enabled",
+        "require_tool_approval",
+        "approval_auto_allow_file_edits",
+        "session_trust_approvals",
+        "http_require_approval",
+        "command_whitelist",
+        "git_tools_enabled",
+        "delivery_gate_enabled",
+        "delivery_gate_reviewer_enabled",
+        "dangerous_command_block_enabled",
+        "delivery_gate_review_timeout",
+        "session_token_budget",
+        "session_budget_warn_pct",
+        "session_budget_action",
+        "trace_enabled",
     ):
         value = stored.get(field)
+        if field == "browser_trusted_hosts":
+            if value is not None:
+                updates[field] = str(value).strip()
+            continue
+        if field == "command_whitelist":
+            if value is not None and str(value).strip():
+                updates[field] = str(value).strip()
+            continue
         if value is not None and value != "":
-            if field in {"max_steps", "shell_timeout", "subagent_max_parallel"}:
+            if field in {
+                "max_steps",
+                "shell_timeout",
+                "subagent_max_parallel",
+                "subagent_timeout_s",
+                "llm_timeout",
+                "llm_first_byte_timeout",
+                "llm_retries",
+                "context_max_chars",
+                "context_keep_recent_messages",
+                "delivery_gate_review_timeout",
+                "session_token_budget",
+                "session_budget_warn_pct",
+            }:
                 updates[field] = int(value)
-            elif field in {"skills_auto_create", "skills_auto_create_confirm"}:
+            elif field in {
+                "step_limit_enabled",
+                "skills_auto_create",
+                "skills_auto_create_confirm",
+                "browser_enabled",
+                "browser_headless",
+                "browser_block_media",
+                "web_search_enabled",
+                "require_tool_approval",
+                "approval_auto_allow_file_edits",
+                "session_trust_approvals",
+                "http_require_approval",
+                "git_tools_enabled",
+                "delivery_gate_enabled",
+                "delivery_gate_reviewer_enabled",
+                "dangerous_command_block_enabled",
+                "trace_enabled",
+            }:
                 updates[field] = bool(value)
             else:
                 updates[field] = value
@@ -443,10 +672,30 @@ def _merge_stored_settings(settings: Settings) -> Settings:
     return settings
 
 
+def _base_settings() -> Settings:
+    """Build a fresh ``Settings`` whose ``.env`` belongs to the active workspace.
+
+    ``SettingsConfigDict(env_file=".env")`` resolves against the *process cwd*,
+    but the desktop app can switch workspace at runtime — and the env-config
+    endpoint writes to ``<workspace>/.env`` (``env_settings.env_file_path``).
+    Reading the cwd's file while writing the workspace's silently discarded every
+    env edit made after a workspace switch (and made tests order-dependent,
+    because the value seen depended on which .env the runner happened to cwd in).
+
+    Pin ``_env_file`` to the workspace explicitly; fall back to no env file at
+    all rather than leaking another project's .env into this workspace.
+    """
+    workspace = load_stored_settings().get("workspace_root")
+    if not workspace:
+        return Settings()
+    env_file = Path(workspace) / ".env"
+    return Settings(_env_file=str(env_file) if env_file.is_file() else None)
+
+
 def get_settings() -> Settings:
     global _settings
     if _settings is None:
-        _settings = _merge_stored_settings(Settings())
+        _settings = _merge_stored_settings(_base_settings())
         _settings.apply_api_keys()
     return _settings
 
@@ -486,13 +735,60 @@ def update_settings(updates: dict[str, Any]) -> Settings:
         recents = _push_recent_workspace(recents, workspace_path)
 
     if "max_steps" in updates and updates["max_steps"] is not None:
-        data["max_steps"] = int(updates["max_steps"])
+        max_steps = int(updates["max_steps"])
+        if max_steps < 5 or max_steps > 50:
+            raise ValueError("max_steps must be between 5 and 50")
+        data["max_steps"] = max_steps
+
+    if "step_limit_enabled" in updates and updates["step_limit_enabled"] is not None:
+        data["step_limit_enabled"] = bool(updates["step_limit_enabled"])
 
     if "shell_timeout" in updates and updates["shell_timeout"] is not None:
         timeout = int(updates["shell_timeout"])
         if timeout < 1 or timeout > 3600:
             raise ValueError("shell_timeout must be between 1 and 3600 seconds")
         data["shell_timeout"] = timeout
+
+    if "llm_timeout" in updates and updates["llm_timeout"] is not None:
+        llm_timeout = int(updates["llm_timeout"])
+        if llm_timeout < 30 or llm_timeout > 1800:
+            raise ValueError("llm_timeout must be between 30 and 1800 seconds")
+        data["llm_timeout"] = llm_timeout
+
+    if "llm_first_byte_timeout" in updates and updates["llm_first_byte_timeout"] is not None:
+        first_byte = int(updates["llm_first_byte_timeout"])
+        if first_byte < 0 or first_byte > 600:
+            raise ValueError("llm_first_byte_timeout must be between 0 and 600 seconds")
+        data["llm_first_byte_timeout"] = first_byte
+
+    if "llm_retries" in updates and updates["llm_retries"] is not None:
+        llm_retries = int(updates["llm_retries"])
+        if llm_retries < 0 or llm_retries > 5:
+            raise ValueError("llm_retries must be between 0 and 5")
+        data["llm_retries"] = llm_retries
+
+    if "context_max_chars" in updates and updates["context_max_chars"] is not None:
+        max_chars = int(updates["context_max_chars"])
+        if max_chars != 0 and (max_chars < 5000 or max_chars > 2_000_000):
+            raise ValueError(
+                "context_max_chars must be 0 (unlimited) or between 5000 and 2000000"
+            )
+        data["context_max_chars"] = max_chars
+
+    if (
+        "context_keep_recent_messages" in updates
+        and updates["context_keep_recent_messages"] is not None
+    ):
+        keep_recent = int(updates["context_keep_recent_messages"])
+        if keep_recent < 2 or keep_recent > 500:
+            raise ValueError("context_keep_recent_messages must be between 2 and 500")
+        data["context_keep_recent_messages"] = keep_recent
+
+    if "session_budget_action" in updates and updates["session_budget_action"] is not None:
+        action = str(updates["session_budget_action"]).strip().lower()
+        if action not in {"warn", "downgrade", "stop"}:
+            raise ValueError("session_budget_action must be one of: warn, downgrade, stop")
+        data["session_budget_action"] = action
 
     if "skills_auto_create" in updates and updates["skills_auto_create"] is not None:
         data["skills_auto_create"] = bool(updates["skills_auto_create"])
@@ -505,6 +801,61 @@ def update_settings(updates: dict[str, Any]) -> Settings:
         if parallel < 1 or parallel > 8:
             raise ValueError("subagent_max_parallel must be between 1 and 8")
         data["subagent_max_parallel"] = parallel
+
+    if "subagent_timeout_s" in updates and updates["subagent_timeout_s"] is not None:
+        timeout_s = int(updates["subagent_timeout_s"])
+        if timeout_s < 0 or timeout_s > 86400:
+            raise ValueError("subagent_timeout_s must be between 0 and 86400 seconds")
+        data["subagent_timeout_s"] = timeout_s
+
+    for bool_field in (
+        "browser_enabled",
+        "browser_headless",
+        "browser_block_media",
+        "web_search_enabled",
+        "chrome_devtools_enabled",
+        "git_tools_enabled",
+        "delivery_gate_enabled",
+        "delivery_gate_reviewer_enabled",
+        "dangerous_command_block_enabled",
+        "trace_enabled",
+    ):
+        if bool_field in updates and updates[bool_field] is not None:
+            data[bool_field] = bool(updates[bool_field])
+
+    if "browser_trusted_hosts" in updates and updates["browser_trusted_hosts"] is not None:
+        data["browser_trusted_hosts"] = str(updates["browser_trusted_hosts"]).strip()
+
+    for approval_bool_field in (
+        "require_tool_approval",
+        "approval_auto_allow_file_edits",
+        "session_trust_approvals",
+        "http_require_approval",
+    ):
+        if approval_bool_field in updates and updates[approval_bool_field] is not None:
+            data[approval_bool_field] = bool(updates[approval_bool_field])
+
+    if "command_whitelist" in updates and updates["command_whitelist"] is not None:
+        raw_tokens = str(updates["command_whitelist"]).replace("\n", ",").split(",")
+        cleaned: list[str] = []
+        for token in raw_tokens:
+            item = token.strip().lower()
+            if item and item not in cleaned:
+                cleaned.append(item)
+        if not cleaned:
+            raise ValueError("command_whitelist cannot be empty")
+        data["command_whitelist"] = ", ".join(cleaned)
+
+    if "chrome_devtools_browser_url" in updates and updates["chrome_devtools_browser_url"] is not None:
+        url = str(updates["chrome_devtools_browser_url"]).strip()
+        if not url:
+            raise ValueError("chrome_devtools_browser_url cannot be empty")
+        data["chrome_devtools_browser_url"] = url
+
+    chrome_mcp_sync = any(
+        key in updates and updates[key] is not None
+        for key in ("chrome_devtools_enabled", "chrome_devtools_browser_url")
+    )
 
     if "custom_models" in updates and updates["custom_models"] is not None:
         existing = get_custom_models()
@@ -526,6 +877,14 @@ def update_settings(updates: dict[str, Any]) -> Settings:
     workspace = Path(data.get("workspace_root") or current.workspace_root)
     save_stored_settings(data, workspace=workspace)
 
+    if chrome_mcp_sync:
+        from agent.mcp.config import apply_chrome_devtools_mcp
+
+        apply_chrome_devtools_mcp(
+            enabled=bool(data.get("chrome_devtools_enabled", False)),
+            browser_url=str(data.get("chrome_devtools_browser_url") or "http://127.0.0.1:9222"),
+        )
+
     bootstrap = load_stored_settings()
     for key in (
         "openai_api_key",
@@ -533,23 +892,94 @@ def update_settings(updates: dict[str, Any]) -> Settings:
         "deepseek_api_key",
         "default_model",
         "max_steps",
+        "step_limit_enabled",
+        "llm_timeout",
+        "llm_first_byte_timeout",
+        "llm_retries",
+        "context_max_chars",
+        "context_keep_recent_messages",
         "shell_timeout",
         "workspace_root",
         "skills_auto_create",
         "skills_auto_create_confirm",
         "subagent_max_parallel",
+        "subagent_timeout_s",
+        "browser_enabled",
+        "browser_headless",
+        "browser_trusted_hosts",
+        "browser_block_media",
+        "web_search_enabled",
+        "require_tool_approval",
+        "approval_auto_allow_file_edits",
+        "session_trust_approvals",
+        "http_require_approval",
+        "command_whitelist",
+        "git_tools_enabled",
+        "delivery_gate_enabled",
+        "delivery_gate_reviewer_enabled",
+        "dangerous_command_block_enabled",
+        "delivery_gate_review_timeout",
+        "session_token_budget",
+        "session_budget_warn_pct",
+        "session_budget_action",
+        "trace_enabled",
+        "chrome_devtools_enabled",
+        "chrome_devtools_browser_url",
     ):
         if key in data:
             bootstrap[key] = data[key]
     save_stored_settings(bootstrap, workspace=Path.cwd())
 
     _settings = None
-    merged = _merge_stored_settings(Settings())
+    merged = _merge_stored_settings(_base_settings())
     inline_updates: dict[str, Any] = {}
-    if "shell_timeout" in updates and updates["shell_timeout"] is not None:
-        inline_updates["shell_timeout"] = int(updates["shell_timeout"])
-    if "max_steps" in updates and updates["max_steps"] is not None:
-        inline_updates["max_steps"] = int(updates["max_steps"])
+    for field in (
+        "shell_timeout",
+        "max_steps",
+        "step_limit_enabled",
+        "llm_timeout",
+        "llm_first_byte_timeout",
+        "llm_retries",
+        "context_max_chars",
+        "context_keep_recent_messages",
+        "browser_enabled",
+        "browser_headless",
+        "browser_block_media",
+        "web_search_enabled",
+        "require_tool_approval",
+        "approval_auto_allow_file_edits",
+        "session_trust_approvals",
+        "http_require_approval",
+        "git_tools_enabled",
+        "delivery_gate_enabled",
+        "delivery_gate_reviewer_enabled",
+        "dangerous_command_block_enabled",
+        "delivery_gate_review_timeout",
+        "session_token_budget",
+        "session_budget_warn_pct",
+        "trace_enabled",
+    ):
+        if field in updates and updates[field] is not None:
+            if field in {
+                "shell_timeout",
+                "max_steps",
+                "llm_timeout",
+                "llm_first_byte_timeout",
+                "llm_retries",
+                "context_max_chars",
+                "context_keep_recent_messages",
+                "delivery_gate_review_timeout",
+                "session_token_budget",
+                "session_budget_warn_pct",
+                "subagent_timeout_s",
+            }:
+                inline_updates[field] = int(updates[field])
+            else:
+                inline_updates[field] = bool(updates[field])
+    if "command_whitelist" in updates and updates["command_whitelist"] is not None:
+        inline_updates["command_whitelist"] = str(data.get("command_whitelist") or "").strip()
+    if "browser_trusted_hosts" in updates and updates["browser_trusted_hosts"] is not None:
+        inline_updates["browser_trusted_hosts"] = str(updates["browser_trusted_hosts"]).strip()
     if inline_updates:
         merged = merged.model_copy(update=inline_updates)
     merged.apply_api_keys()

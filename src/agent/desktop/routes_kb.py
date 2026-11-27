@@ -34,11 +34,20 @@ def _parse_collection_from_path(path: str) -> str:
 
 def _public_doc(doc: dict[str, Any]) -> dict[str, Any]:
     path = _normalize_path(str(doc.get("path", "")))
+    size_bytes: int | None = None
+    try:
+        full = get_settings().resolve_workspace() / path
+        if full.is_file():
+            size_bytes = full.stat().st_size
+    except OSError:
+        pass
     return {
         "path": path,
         "filename": Path(path).name,
         "collection": str(doc.get("collection") or _parse_collection_from_path(path)),
         "indexed_at": doc.get("indexed_at"),
+        "mtime": doc.get("mtime"),
+        "size_bytes": size_bytes,
         "stale": bool(doc.get("stale")),
     }
 

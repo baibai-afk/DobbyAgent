@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from agent.settings_store import load_stored_settings, mask_api_key
@@ -97,39 +98,60 @@ def litellm_extras_for_model(
     return extras
 
 
-def test_model_connectivity(
+def probe_model_connectivity(
     model: str,
     *,
     api_base: str | None = None,
     api_key: str | None = None,
+    locale: str = "en",
 ) -> dict[str, Any]:
+    """Probe a model by issuing a tiny completion.
+
+    Named ``probe_*`` (not ``test_*``) on purpose: pytest collects any module-level
+    ``test_*`` callable, so a ``test_`` prefix here broke test collection whenever the
+    test suite imported this module.
+    """
     from litellm import completion
 
     from agent.config import get_settings
-    from agent.llm import _friendly_llm_error
+    from agent.llm import _friendly_llm_error, request_timeout
 
     model_id = model.strip()
     if not model_id:
         return {"ok": False, "model": model_id, "error": "model is required"}
 
     settings = get_settings()
+    probe_limit = max(30, min(settings.llm_timeout, 45))
     kwargs: dict[str, Any] = {
         "model": model_id,
         "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
         "max_tokens": 16,
-        "timeout": min(settings.llm_timeout, 30),
+        "timeout": request_timeout(probe_limit),
         "num_retries": 0,
     }
     kwargs.update(litellm_extras_for_model(model_id, api_base=api_base, api_key=api_key))
     if "deepseek" in model_id.lower():
         kwargs["drop_params"] = True
 
+    started = time.monotonic()
     try:
         response = completion(**kwargs)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
         content = (response.choices[0].message.content or "").strip()
-        return {"ok": True, "model": model_id, "reply": content[:200]}
-    except Exception as exc:
-        return {"ok": False, "model": model_id, "error": _friendly_llm_error(exc, model_id)}
+        return {
+            "ok": True,
+            "model": model_id,
+            "reply": content[:200],
+            "elapsed_ms": elapsed_ms,
+        }
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "ok": False,
+            "model": model_id,
+            "error": _friendly_llm_error(exc, model_id, locale),
+            "elapsed_ms": elapsed_ms,
+        }
 
 
 def merge_custom_models_patch(

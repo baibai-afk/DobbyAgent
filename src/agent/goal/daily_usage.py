@@ -24,7 +24,7 @@ def _today_key() -> str:
     settings = get_settings()
     try:
         tz = ZoneInfo(settings.schedule_timezone)
-    except Exception:
+    except Exception:  # noqa: BLE001 - intentional fallback
         tz = ZoneInfo("UTC")
     return datetime.now(tz).strftime("%Y-%m-%d")
 

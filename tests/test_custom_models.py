@@ -5,8 +5,8 @@ from agent.custom_models import (
     litellm_extras_for_model,
     merge_custom_models_patch,
     normalize_custom_model_entry,
+    probe_model_connectivity,
     public_custom_models,
-    test_model_connectivity,
 )
 
 
@@ -71,7 +71,7 @@ class TestCustomModels(unittest.TestCase):
             choices = [_Choice()]
 
         mock_completion.return_value = _Resp()
-        result = test_model_connectivity("gpt-4o-mini")
+        result = probe_model_connectivity("gpt-4o-mini")
         self.assertTrue(result["ok"])
         self.assertEqual(result["reply"], "OK")
 
@@ -88,7 +88,7 @@ class TestDesktopModelTest(unittest.TestCase):
 
         self.client = TestClient(create_app())
 
-    @patch("agent.desktop.routes_settings.test_model_connectivity")
+    @patch("agent.desktop.routes_settings.probe_model_connectivity")
     def test_api_test_model(self, mock_test) -> None:
         mock_test.return_value = {"ok": True, "model": "gpt-4o-mini", "reply": "OK"}
         res = self.client.post("/api/settings/test-model", json={"model": "gpt-4o-mini"})

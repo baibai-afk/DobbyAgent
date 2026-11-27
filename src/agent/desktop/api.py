@@ -10,9 +10,11 @@ from agent.branding import APP_NAME
 from agent.config import get_settings
 from agent.desktop.chat import (
     SessionBusyError,
+    cancel_all_sessions,
     cancel_session,
     ensure_runtime_idle,
     get_or_create_runtime,
+    prepare_runtime_for_turn,
     resume_session,
     stream_agent_events,
 )
@@ -22,8 +24,10 @@ from agent.desktop.routes_memory import router as memory_router
 from agent.desktop.routes_plugins import router as plugins_router
 from agent.desktop.routes_schedule import router as schedule_router
 from agent.desktop.routes_sessions import router as sessions_router
+from agent.desktop.routes_runs import router as runs_router
 from agent.desktop.routes_settings import router as settings_router
 from agent.desktop.routes_skills import router as skills_router
+from agent.desktop.routes_terminal import router as terminal_router
 from agent.desktop.routes_workspace import router as workspace_router
 from agent.desktop.schedule_daemon import (
     schedule_daemon_status,
@@ -71,7 +75,14 @@ def create_app() -> FastAPI:
                 model=body.model,
                 prompt_profile=body.prompt_profile,
             )
-            ensure_runtime_idle(runtime)
+            if not body.resume and runtime.memory.pending is not None:
+                from agent.interaction import clear_pending
+
+                clear_pending(runtime.memory)
+                from agent.session_store import save_session
+
+                save_session(runtime.memory, force=True)
+            prepare_runtime_for_turn(runtime)
         except SessionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
@@ -80,6 +91,26 @@ def create_app() -> FastAPI:
         goal = body.message.strip() or "continue"
         turn_goal_mode = bool(body.goal_mode and goal != "continue")
         turn_plan_mode = bool(body.plan_mode and goal != "continue")
+
+        runtime.memory.client_context = body.client_context
+        runtime.memory.client_locale = body.locale
+
+        if body.goal_mode:
+            from agent.goal.models import GoalState
+            from agent.goal.commands import execute_goal_command
+            from agent.goal.parser import GoalCommand
+            from agent.goal.service import GoalTransitionError
+
+            goal_obj = runtime.memory.session_goal
+            if goal_obj is not None and goal_obj.state == GoalState.Paused:
+                try:
+                    execute_goal_command(runtime.memory, GoalCommand(action="resume"))
+                    from agent.session_store import save_session
+
+                    save_session(runtime.memory, force=True)
+                except GoalTransitionError:
+                    pass
+
         if turn_goal_mode:
             try:
                 prepare_turn_goal(runtime.memory, goal)
@@ -109,17 +140,33 @@ def create_app() -> FastAPI:
     @app.post("/api/chat/resume")
     async def chat_resume(body: ChatResumeRequest, request: Request) -> StreamingResponse:
         try:
-            runtime = resume_session(
+            runtime, resume_stream = resume_session(
                 session_id=body.session_id,
                 approved=body.approved,
                 answer=body.answer,
                 trust_tool=body.trust_tool,
+                trust_all_commands=body.trust_all_commands,
+                extra_steps=body.extra_steps,
             )
             ensure_runtime_idle(runtime)
         except SessionBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not resume_stream:
+            async def stopped_stream():
+                yield "event: done\ndata: {}\n\n"
+
+            return StreamingResponse(
+                stopped_stream(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Session-Id": runtime.memory.session_id or "",
+                },
+            )
 
         from agent.goal.models import GoalState
 
@@ -150,7 +197,13 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"status": "cancelled"}
 
+    @app.post("/api/sessions/cancel-all")
+    async def sessions_cancel_all() -> dict[str, int | str]:
+        count = cancel_all_sessions()
+        return {"status": "cancelled", "count": count}
+
     app.include_router(sessions_router)
+    app.include_router(runs_router)
     app.include_router(goal_router)
     app.include_router(skills_router)
     app.include_router(memory_router)
@@ -159,5 +212,6 @@ def create_app() -> FastAPI:
     app.include_router(plugins_router)
     app.include_router(settings_router)
     app.include_router(workspace_router)
+    app.include_router(terminal_router)
 
     return app

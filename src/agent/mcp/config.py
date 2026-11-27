@@ -82,6 +82,41 @@ def save_mcp_config(data: dict[str, Any]) -> MCPConfigFile:
     return config
 
 
+CHROME_DEVTOOLS_SERVER_ID = "chrome_devtools"
+DEFAULT_CHROME_DEVTOOLS_BROWSER_URL = "http://127.0.0.1:9222"
+
+
+def read_chrome_devtools_mcp_settings() -> tuple[bool, str]:
+    try:
+        cfg = load_mcp_config()
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False, DEFAULT_CHROME_DEVTOOLS_BROWSER_URL
+    raw = cfg.servers.get(CHROME_DEVTOOLS_SERVER_ID) or {}
+    enabled = bool(raw.get("enabled", False))
+    browser_url = DEFAULT_CHROME_DEVTOOLS_BROWSER_URL
+    for arg in raw.get("args") or []:
+        if isinstance(arg, str) and arg.startswith("--browser-url="):
+            browser_url = arg.split("=", 1)[1].strip() or browser_url
+            break
+    return enabled, browser_url
+
+
+def apply_chrome_devtools_mcp(*, enabled: bool, browser_url: str) -> MCPConfigFile:
+    browser_url = browser_url.strip() or DEFAULT_CHROME_DEVTOOLS_BROWSER_URL
+    data = load_mcp_config().model_dump()
+    servers = dict(data.get("servers") or {})
+    existing = dict(servers.get(CHROME_DEVTOOLS_SERVER_ID) or {})
+    servers[CHROME_DEVTOOLS_SERVER_ID] = {
+        "enabled": enabled,
+        "transport": "stdio",
+        "command": existing.get("command") or "npx",
+        "args": ["-y", "chrome-devtools-mcp@latest", f"--browser-url={browser_url}"],
+        "require_approval": existing.get("require_approval", True),
+    }
+    data["servers"] = servers
+    return save_mcp_config(data)
+
+
 def mcp_tool_name(server_id: str, tool_name: str) -> str:
     safe_server = server_id.replace("__", "_")
     safe_tool = tool_name.replace("__", "_")

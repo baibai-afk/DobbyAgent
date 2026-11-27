@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from agent.config import get_settings
+from agent.prompts.coding import CODER_ROLE_GUIDELINES
 
 ROLES = frozenset({
     "explorer",
@@ -18,6 +19,14 @@ SPAWN_TOOLS = frozenset({"spawn_subagent", "spawn_subagents"})
 
 BUS_TOOLS = frozenset({"post_agent_message", "list_agent_messages"})
 
+GIT_READONLY_TOOLS = frozenset({
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "git_branch",
+})
+
 EXPLORER_TOOLS = frozenset({
     "read_file",
     "list_directory",
@@ -34,10 +43,13 @@ EXPLORER_TOOLS = frozenset({
     "browser_snapshot",
     "browser_wait",
     "browser_scroll",
+    "browser_hover",
     "browser_close",
     "analyze_image",
     "collaborative_reason",
 })
+
+EXPLORER_TOOLS = EXPLORER_TOOLS | GIT_READONLY_TOOLS
 
 WEB_READONLY_TOOLS = frozenset({
     "web_search",
@@ -48,6 +60,7 @@ WEB_READONLY_TOOLS = frozenset({
     "browser_snapshot",
     "browser_wait",
     "browser_scroll",
+    "browser_hover",
     "browser_close",
     "analyze_image",
     "collaborative_reason",
@@ -56,9 +69,20 @@ WEB_READONLY_TOOLS = frozenset({
 CODER_TOOLS = EXPLORER_TOOLS | frozenset({
     "write_file",
     "edit_file",
+    "revert_file",
     "run_command",
     "run_python",
     "verify_project",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "git_branch",
+    "git_add",
+    "git_commit",
+    "git_restore",
+    "git_stash",
+    "git_switch",
 })
 
 REVIEWER_TOOLS = frozenset({
@@ -69,6 +93,11 @@ REVIEWER_TOOLS = frozenset({
     "list_skills",
     "load_skill",
     "finish_task",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "git_branch",
 })
 
 PLANNER_TOOLS = frozenset({
@@ -110,9 +139,9 @@ CREATIVE_TOOLS = frozenset({
 
 OPS_EXTRA = frozenset({"create_schedule", "list_schedules", "remove_schedule"})
 
-ROLE_DESCRIPTIONS = {
-    "explorer": "Research and read-only investigation: find files, read code, gather facts.",
-    "coder": "Implementation: edit files, run commands and Python; uses external coder CLI when CODER_CLI_ENABLED.",
+ROLE_DESCRIPTIONS_EN: dict[str, str] = {
+    "explorer": "Research and read-only investigation: find files, read code, gather facts. For web: web_search → extract_page or browser_navigate → browser_snapshot before any interaction.",
+    "coder": "Implementation: read before edit, minimal diffs, run verify_project after code changes; uses external coder CLI when CODER_CLI_ENABLED.",
     "reviewer": "Review work: read files and provide feedback without making changes.",
     "planner": "Planning: read the codebase structure and return a concise step plan via finish_task.",
     "general": "General execution with most tools except spawning nested subagents.",
@@ -122,7 +151,31 @@ ROLE_DESCRIPTIONS = {
     "ops": "Operations: run commands, configure schedules, deploy or maintain workspace infrastructure.",
 }
 
-ROLE_DISPLAY_NAMES = {
+ROLE_DESCRIPTIONS_ZH: dict[str, str] = {
+    "explorer": "调研与只读探索：查找文件、阅读代码、收集信息。网页场景：先 web_search，再 extract_page 或 browser_navigate → browser_snapshot。",
+    "coder": "实现：先读后改、最小 diff，改代码后运行 verify_project；启用 CODER_CLI 时使用外部编码 CLI。",
+    "reviewer": "审查：阅读文件并给出反馈，不直接修改。",
+    "planner": "规划：阅读代码结构，通过 finish_task 输出简洁步骤计划。",
+    "general": "通用执行，可用大部分工具（不含嵌套子 Agent）。",
+    "retriever": "检索：搜索工作区与知识库，收集可引用证据。",
+    "validator": "验证：交叉核对结论，标记冲突并结构化输出。",
+    "creative": "创意：头脑风暴、草稿与多媒体构思，不执行 shell 修改。",
+    "ops": "运维：运行命令、配置定时任务、部署或维护工作区基础设施。",
+}
+
+ROLE_DISPLAY_NAMES_EN: dict[str, str] = {
+    "explorer": "Explorer",
+    "coder": "Coder",
+    "reviewer": "Reviewer",
+    "planner": "Planner",
+    "general": "General agent",
+    "retriever": "Retriever",
+    "validator": "Validator",
+    "creative": "Creative",
+    "ops": "Ops",
+}
+
+ROLE_DISPLAY_NAMES_ZH: dict[str, str] = {
     "explorer": "探索者",
     "coder": "编码者",
     "reviewer": "审查者",
@@ -134,15 +187,21 @@ ROLE_DISPLAY_NAMES = {
     "ops": "运维者",
 }
 
+# Backward-compatible aliases (English defaults)
+ROLE_DESCRIPTIONS = ROLE_DESCRIPTIONS_EN
+ROLE_DISPLAY_NAMES = ROLE_DISPLAY_NAMES_EN
 
-def role_display_name(role: str) -> str:
+
+def role_display_name(role: str, locale: str = "en") -> str:
     normalized = normalize_role(role)
-    return ROLE_DISPLAY_NAMES.get(normalized, normalized)
+    names = ROLE_DISPLAY_NAMES_ZH if locale == "zh" else ROLE_DISPLAY_NAMES_EN
+    return names.get(normalized, normalized)
 
 
-def role_description(role: str) -> str:
+def role_description(role: str, locale: str = "en") -> str:
     normalized = normalize_role(role)
-    return ROLE_DESCRIPTIONS.get(normalized, ROLE_DESCRIPTIONS["general"])
+    descriptions = ROLE_DESCRIPTIONS_ZH if locale == "zh" else ROLE_DESCRIPTIONS_EN
+    return descriptions.get(normalized, descriptions["general"])
 
 
 def normalize_role(role: str) -> str:
@@ -207,6 +266,8 @@ def mcp_allowed_for_role(role: str, tool_name: str) -> bool:
     if not tool_name.startswith("mcp_"):
         return True
     role = normalize_role(role)
+    if tool_name.startswith("mcp_chrome_devtools__"):
+        return role in {"explorer", "retriever"}
     if role in {"explorer", "reviewer", "planner", "retriever", "validator"}:
         return False
     return True
@@ -239,6 +300,8 @@ Message bus: use post_agent_message to share findings under a topic; list_agent_
         role_hints = "\nCite paths and sources; prefer kb_search/semantic_search when available.\n"
     elif role == "ops":
         role_hints = "\nFocus on runnable ops steps; prefer idempotent commands and verify outcomes.\n"
+    elif role == "coder":
+        role_hints = CODER_ROLE_GUIDELINES
 
     return f"""You are a specialized subagent with role: {role}.
 {description}

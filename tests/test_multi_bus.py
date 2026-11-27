@@ -51,7 +51,7 @@ class TestMultiBus(unittest.TestCase):
                     topic="research",
                     content=f"msg {index}",
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - collecting worker failures for the assertion
                 errors.append(str(exc))
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(20)]

@@ -20,7 +20,16 @@ from agent.browser.errors import BrowserSessionError
 from agent.browser.live import get_live_browser_state, user_click, user_navigate, user_type
 from agent.security.url_guard import UrlGuardError
 from agent.ingest.attach import attach_files, detach_attachment
-from agent.session_store import delete_session, get_session_detail, list_sessions, load_session, save_session, update_session_title
+from agent.session_store import (
+    delete_session,
+    get_session_detail,
+    list_sessions,
+    load_session,
+    save_session,
+    search_sessions,
+    sync_session_state,
+    update_session_title,
+)
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -47,6 +56,13 @@ def api_list_sessions(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     return rows[start:end]
 
 
+# Must be declared before "/{session_id}", otherwise the path param swallows it.
+@router.get("/search")
+def api_search_sessions(q: str = "", limit: int = 20) -> list[dict[str, Any]]:
+    """Search session titles and message text (powers the Cmd/Ctrl+K palette)."""
+    return search_sessions(q, limit=limit)
+
+
 @router.post("/draft")
 def api_draft_session(body: SessionCreateRequest) -> dict[str, str]:
     title = body.title[:80] or "新建任务"
@@ -57,6 +73,17 @@ def api_draft_session(body: SessionCreateRequest) -> dict[str, str]:
 @router.post("")
 def api_create_session(body: SessionCreateRequest) -> dict[str, str]:
     return api_draft_session(body)
+
+
+@router.get("/{session_id}/sync")
+def api_session_sync(session_id: str, after: int = 0) -> dict[str, Any]:
+    payload = sync_session_state(session_id, after=max(0, after))
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    runtime = get_runtime(session_id)
+    if runtime is not None:
+        payload["running"] = bool(runtime.running)
+    return payload
 
 
 @router.get("/{session_id}")

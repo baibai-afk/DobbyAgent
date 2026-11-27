@@ -9,7 +9,8 @@ from typer.testing import CliRunner
 
 from agent.cli import app
 from agent.config import reset_settings
-from agent.session_store import create_session, init_db, list_sessions
+from agent.memory import TaskMemory
+from agent.session_store import create_session, init_db, list_sessions, save_session
 
 
 class TestSessionCli(unittest.TestCase):
@@ -20,7 +21,9 @@ class TestSessionCli(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.workspace = Path(self.tmp.name)
 
-        patcher = patch("agent.config.get_settings")
+        # session_store binds get_settings at import time, so patch the module itself;
+        # patching agent.config.get_settings would leave the real workspace DB in use.
+        patcher = patch("agent.session_store.get_settings")
         self.mock_get_settings = patcher.start()
         self.addCleanup(patcher.stop)
         settings = self.mock_get_settings.return_value
@@ -29,6 +32,12 @@ class TestSessionCli(unittest.TestCase):
         init_db()
         self.session_a = create_session("Alpha task")
         self.session_b = create_session("Beta task")
+        # Empty shells are intentionally hidden from `sessions list`; give each one a
+        # message so it counts as a real conversation.
+        for session_id, title in ((self.session_a, "Alpha task"), (self.session_b, "Beta task")):
+            memory = TaskMemory(session_id=session_id, title=title)
+            memory.add_user_message(title.lower())
+            save_session(memory)
 
     def test_sessions_list(self) -> None:
         result = self.runner.invoke(app, ["sessions", "list"])

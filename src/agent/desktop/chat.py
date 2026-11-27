@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from dataclasses import dataclass, field
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-from agent.interaction import apply_answer, apply_approval
+from agent.interaction import apply_answer, apply_approval, apply_step_limit_continue, clear_pending
 from agent.loop import AgentLoop, event_to_sse
 from agent.memory import AgentEvent, TaskMemory
 from agent.registry_factory import build_agent_registry
@@ -26,6 +28,22 @@ _global_lock = threading.Lock()
 
 SSE_POLL_TIMEOUT = 0.15
 SSE_HEARTBEAT_INTERVAL = 5.0
+RUN_CANCEL_WAIT_TIMEOUT = 30.0
+RUN_CANCEL_POLL_INTERVAL = 0.05
+
+
+def _queue_put_threadsafe(
+    loop: asyncio.AbstractEventLoop,
+    queue: asyncio.Queue[AgentEvent | None | dict[str, Any]],
+    item: AgentEvent | None | dict[str, Any],
+) -> None:
+    """Put on the SSE queue from a worker thread; ignore closed/disconnected loops."""
+    if loop.is_closed():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(queue.put(item), loop).result(timeout=30.0)
+    except RuntimeError:
+        pass
 
 
 def get_runtime(session_id: str) -> SessionRuntime | None:
@@ -81,8 +99,37 @@ def claim_runtime_run(runtime: SessionRuntime) -> None:
         runtime.running = True
 
 
+def prepare_runtime_for_turn(
+    runtime: SessionRuntime,
+    *,
+    replace_running: bool = True,
+    wait_timeout: float = RUN_CANCEL_WAIT_TIMEOUT,
+) -> None:
+    """Claim the session for a new turn, cancelling an in-flight run if needed."""
+    with runtime.lock:
+        if not runtime.running:
+            runtime.running = True
+            runtime.memory.cancel_event = threading.Event()
+            return
+        if not replace_running:
+            raise SessionBusyError("Session is already running")
+        if runtime.memory.cancel_event is None:
+            runtime.memory.cancel_event = threading.Event()
+        runtime.memory.cancel_event.set()
+
+    deadline = time.monotonic() + wait_timeout
+    while time.monotonic() < deadline:
+        with runtime.lock:
+            if not runtime.running:
+                runtime.running = True
+                runtime.memory.cancel_event = threading.Event()
+                return
+        time.sleep(RUN_CANCEL_POLL_INTERVAL)
+    raise SessionBusyError("Session still busy after cancel")
+
+
 def ensure_runtime_idle(runtime: SessionRuntime) -> None:
-    claim_runtime_run(runtime)
+    prepare_runtime_for_turn(runtime, replace_running=False)
 
 
 def get_or_create_runtime(
@@ -130,11 +177,31 @@ def remove_runtime(session_id: str) -> None:
 def cancel_session(*, session_id: str) -> None:
     runtime = get_runtime(session_id)
     if runtime is None:
-        raise ValueError(f"Session not found: {session_id}")
+        memory = load_session(session_id)
+        if memory is None:
+            raise ValueError(f"Session not found: {session_id}")
+        clear_pending(memory)
+        save_session(memory, force=True)
+        return
     with runtime.lock:
         if runtime.memory.cancel_event is None:
             runtime.memory.cancel_event = threading.Event()
         runtime.memory.cancel_event.set()
+        clear_pending(runtime.memory)
+    save_session(runtime.memory, force=True)
+
+
+def cancel_all_sessions() -> int:
+    with _global_lock:
+        session_ids = list(_runtimes.keys())
+    cancelled = 0
+    for session_id in session_ids:
+        try:
+            cancel_session(session_id=session_id)
+            cancelled += 1
+        except ValueError:
+            continue
+    return cancelled
 
 
 async def stream_agent_events(
@@ -154,34 +221,50 @@ async def stream_agent_events(
             with runtime.lock:
                 if runtime.memory.cancel_event is None:
                     runtime.memory.cancel_event = threading.Event()
-                runtime.memory.subagent_event_sink = lambda ev: asyncio.run_coroutine_threadsafe(
-                    queue.put(ev), loop
-                ).result()
-                runtime.memory.tool_output_sink = lambda ev: asyncio.run_coroutine_threadsafe(
-                    queue.put(ev), loop
-                ).result()
+                runtime.memory.subagent_event_sink = lambda ev: _queue_put_threadsafe(loop, queue, ev)
+                runtime.memory.tool_output_sink = lambda ev: _queue_put_threadsafe(loop, queue, ev)
             for event in runtime.agent.run_stream(
                 goal,
                 memory=runtime.memory,
                 resume=resume,
                 plan_mode=plan_mode,
+                goal_mode=goal_mode,
             ):
-                asyncio.run_coroutine_threadsafe(queue.put(event), loop).result()
+                _queue_put_threadsafe(loop, queue, event)
                 if runtime.memory.pending is not None:
                     pending = runtime.memory.pending
                     tool_call = pending.tool_call
                     tool_name = tool_call.get("name")
                     arguments = tool_call.get("arguments", {}) or {}
                     warning: str | None = None
-                    if pending.kind == "approval" and tool_name == "run_command":
-                        from agent.approval import command_risk_warning
+                    approval_reason: str | None = None
+                    approval_risk: str | None = None
+                    approval_trust_scope: str | None = None
+                    if pending.kind == "approval" and tool_name:
+                        from agent.approval import (
+                            approval_context,
+                            approval_trust_scope as resolve_trust_scope,
+                            command_risk_warning,
+                        )
 
-                        warning = command_risk_warning(str(arguments.get("command", "")))
+                        context = approval_context(str(tool_name))
+                        approval_reason = context["reason"]
+                        approval_risk = context["risk"]
+                        approval_trust_scope = resolve_trust_scope(str(tool_name))
+                        if tool_name == "run_command":
+                            warning = command_risk_warning(str(arguments.get("command", "")))
                     if pending.kind == "skill_proposal":
                         paused = {
                             "type": "paused",
                             "kind": pending.kind,
                             "arguments": pending.tool_call if isinstance(pending.tool_call, dict) else {},
+                        }
+                    elif pending.kind == "step_limit":
+                        tool_call = pending.tool_call if isinstance(pending.tool_call, dict) else {}
+                        paused = {
+                            "type": "paused",
+                            "kind": pending.kind,
+                            "arguments": tool_call,
                         }
                     else:
                         if pending.kind == "approval" and tool_name == "spawn_subagents":
@@ -196,29 +279,46 @@ async def stream_agent_events(
                                     "coder_tasks": coder_tasks,
                                     "count": len(coder_tasks),
                                 }
+                        if pending.kind == "ask_user":
+                            from agent.tools.ask_user import (
+                                normalize_ask_user_arguments,
+                                summarize_ask_user_arguments,
+                            )
+
+                            normalized = normalize_ask_user_arguments(arguments)
+                            if normalized:
+                                arguments = normalized
+                            question_text = summarize_ask_user_arguments(arguments) or None
+                        else:
+                            question_text = (
+                                arguments.get("question") if isinstance(arguments, dict) else None
+                            )
                         paused = {
                             "type": "paused",
                             "kind": pending.kind,
                             "tool": tool_name,
                             "arguments": arguments,
-                            "question": arguments.get("question") if isinstance(arguments, dict) else None,
+                            "question": question_text,
                             "warning": warning,
+                            "reason": approval_reason,
+                            "risk": approval_risk,
+                            "trust_scope": approval_trust_scope,
                         }
-                    asyncio.run_coroutine_threadsafe(queue.put(paused), loop).result()
+                    _queue_put_threadsafe(loop, queue, paused)
                     with runtime.lock:
                         runtime.running = False
                     break
             save_session(runtime.memory, force=True)
         except Exception as exc:
             err = AgentEvent(type="error", content=str(exc), metadata={})
-            asyncio.run_coroutine_threadsafe(queue.put(err), loop).result()
+            _queue_put_threadsafe(loop, queue, err)
         finally:
             runtime.memory.subagent_event_sink = None
             runtime.memory.tool_output_sink = None
             with runtime.lock:
                 runtime.running = False
                 runtime.memory.cancel_event = None
-            asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
+            _queue_put_threadsafe(loop, queue, None)
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -259,7 +359,9 @@ def resume_session(
     approved: bool | None,
     answer: str | None,
     trust_tool: bool = False,
-) -> SessionRuntime:
+    trust_all_commands: bool = False,
+    extra_steps: int = 0,
+) -> tuple[SessionRuntime, bool]:
     runtime = get_runtime(session_id)
     if runtime is None:
         memory = load_session(session_id)
@@ -279,7 +381,13 @@ def resume_session(
     if pending.kind == "approval":
         if approved is None:
             raise ValueError("approved is required for approval resume.")
-        apply_approval(runtime.memory, approved, trust_session=trust_tool)
+        apply_approval(
+            runtime.memory,
+            approved,
+            trust_session=trust_tool,
+            trust_all_commands=trust_all_commands,
+        )
+        save_session(runtime.memory, force=True)
     elif pending.kind == "ask_user":
         if not answer:
             raise ValueError("answer is required for ask_user resume.")
@@ -290,4 +398,20 @@ def resume_session(
         from agent.interaction import apply_skill_proposal
 
         apply_skill_proposal(runtime.memory, approved)
-    return runtime
+    elif pending.kind == "step_limit":
+        if approved is None:
+            raise ValueError("approved is required for step_limit resume.")
+        if approved and extra_steps > 0:
+            if runtime.agent.max_steps > 0:
+                runtime.agent.max_steps += extra_steps
+            else:
+                runtime.agent.max_steps = extra_steps
+        apply_step_limit_continue(
+            runtime.memory,
+            approved,
+            registry=runtime.agent.registry,
+            extra_steps=extra_steps,
+        )
+        save_session(runtime.memory, force=True)
+        return runtime, bool(approved)
+    return runtime, True

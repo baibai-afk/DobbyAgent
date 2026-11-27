@@ -233,7 +233,10 @@ class TestGoalLoopResume(unittest.TestCase):
 
         types = [e.type for e in events]
         self.assertIn("step_limit", types)
-        self.assertIn("goal_resume", types)
+        self.assertNotIn("goal_resume", types)
+        self.assertIsNotNone(mem.pending)
+        assert mem.pending is not None
+        self.assertEqual(mem.pending.kind, "step_limit")
 
     @patch("agent.loop.get_settings")
     @patch("agent.loop.LLMClient")

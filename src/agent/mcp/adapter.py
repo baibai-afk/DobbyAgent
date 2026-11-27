@@ -57,5 +57,5 @@ class MCPToolAdapter(Tool):
         try:
             output = manager.call_tool(server_id, self._info.name, kwargs)
             return ToolResult(success=True, output=output)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surfaced to caller
             return ToolResult(success=False, output=f"MCP tool failed: {exc}")

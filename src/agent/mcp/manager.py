@@ -1,10 +1,12 @@
 from __future__ import annotations
+import logging
+
 
 import asyncio
 import json
 import threading
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from agent.config import get_settings
@@ -15,6 +17,8 @@ from agent.mcp.config import (
     load_mcp_config,
     mcp_tool_name,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -154,7 +158,7 @@ class MCPManager:
             try:
                 tools = await self.list_server_tools(server_id, server_cfg)
                 all_tools.extend(tools)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - intentional fallback
                 self._server_errors[server_id] = str(exc)
         return all_tools
 
@@ -168,7 +172,7 @@ class MCPManager:
             return list(self._tools_cache)
         try:
             tools = self._run(self.list_all_tools_async(cfg))
-        except Exception:
+        except Exception:  # noqa: BLE001 - intentional fallback
             tools = []
         self._tools_cache = list(tools)
         self._tools_cache_mtime = mtime
@@ -273,7 +277,7 @@ class MCPManager:
         try:
             self._run(_close())
         except Exception:
-            pass
+            logger.debug("close_all suppressed exception", exc_info=True)
         if self._loop and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
 

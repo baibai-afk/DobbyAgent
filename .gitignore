@@ -27,7 +27,7 @@ hello.txt
 .agent/
 
 # Legacy desktop folder (remove after migrating)
-desktop/
+/desktop/
 
 # Agent scratch output. The agent should run inside its own workspace
 # (~/OrionWorkspace), but when a task does touch this checkout these patterns
