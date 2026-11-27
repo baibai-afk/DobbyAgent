@@ -114,11 +114,37 @@ class TestContextCompress(unittest.TestCase):
         tool_ids = [m["tool_call_id"] for m in repaired if m.get("role") == "tool"]
         self.assertEqual(tool_ids, ["1", "2"])
 
+    def test_repair_keeps_parallel_tool_results(self):
+        """A single assistant turn may legitimately emit 2+ tool calls in a row."""
+        from agent.context import repair_tool_call_messages
+
+        messages = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "1", "type": "function", "function": {"name": "a", "arguments": "{}"}},
+                    {"id": "2", "type": "function", "function": {"name": "b", "arguments": "{}"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "1", "name": "a", "content": "ok1"},
+            {"role": "tool", "tool_call_id": "2", "name": "b", "content": "ok2"},
+        ]
+        repaired = repair_tool_call_messages(messages)
+        self.assertEqual(
+            [m.get("tool_call_id") for m in repaired if m.get("role") == "tool"],
+            ["1", "2"],
+        )
+        # The tool_calls block must survive intact (it used to collapse into plain text).
+        self.assertTrue(repaired[0].get("tool_calls"))
+        self.assertNotIn("Removed invalid tool-call block", str(repaired[0].get("content")))
+
     @patch("agent.context.get_settings")
     def test_truncates_old_tool_results(self, mock_settings):
         settings = MagicMock()
         settings.memory_keep_turns = 4
         settings.tool_result_max_chars = 400
+        settings.tool_result_summarize_threshold = 400
         settings.memory_compress_after_steps = 10
         settings.incremental_compress_enabled = False
         mock_settings.return_value = settings
@@ -140,7 +166,11 @@ class TestContextCompress(unittest.TestCase):
         ]
         compressed = compress_messages(messages, step=1)
         old_tools = [m for m in compressed if m.get("role") == "tool"]
-        self.assertTrue(any("truncated" in m["content"] for m in old_tools[:-1]))
+        self.assertTrue(old_tools)
+        # Old turns are compressed by summarize_tool_output (head/tail + marker).
+        self.assertTrue(
+            any("[summarized tool output" in m["content"] for m in old_tools[:-1])
+        )
 
 
 class TestSessionStore(unittest.TestCase):
@@ -161,6 +191,8 @@ class TestSessionStore(unittest.TestCase):
         session_id = create_session("skills-test")
         memory = TaskMemory(session_id=session_id, title="skills-test")
         memory.loaded_skills = ["demo", "deploy"]
+        # Sessions without conversation content are intentionally dropped.
+        memory.add_user_message("hello")
         save_session(memory)
         loaded = load_session(session_id)
         self.assertIsNotNone(loaded)
@@ -178,6 +210,7 @@ class TestSessionStore(unittest.TestCase):
         session_id = create_session("goal-test")
         memory = TaskMemory(session_id=session_id, title="goal-test")
         memory.session_goal = SessionGoal(session_id=session_id, description="fix ci", token_budget=200_000)
+        memory.add_user_message("fix ci")
         save_session(memory)
         loaded = load_session(session_id)
         assert loaded is not None

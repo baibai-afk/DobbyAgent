@@ -101,7 +101,7 @@ class ToolRegistry:
             return tool.run(**kwargs)
         except TypeError as exc:
             return ToolResult(success=False, output=f"Invalid arguments for {name}: {exc}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - surfaced to caller
             return ToolResult(success=False, output=f"Tool {name} failed: {exc}")
 
 

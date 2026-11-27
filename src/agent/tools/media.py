@@ -117,7 +117,6 @@ class TextToSpeechTool(Tool):
         style: str = "neutral",
         **_: Any,
     ) -> ToolResult:
-        settings = get_settings()
         if style == "formal":
             provider = provider or "litellm"
         elif style == "casual":

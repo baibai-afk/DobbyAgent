@@ -1,4 +1,6 @@
 from __future__ import annotations
+import logging
+
 
 from pathlib import Path
 from typing import Any
@@ -6,6 +8,8 @@ from typing import Any
 from agent.config import get_settings
 from agent.ingest.parsers import parse_document
 from agent.tools.base import Tool, ToolResult
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve_path(path: str) -> Path:
@@ -49,5 +53,5 @@ class ParseDocumentTool(Tool):
 
                 index_file(path)
             except Exception:
-                pass
+                logger.debug("run suppressed exception", exc_info=True)
         return ToolResult(success=True, output=f"{header}\n\n{result.text}")

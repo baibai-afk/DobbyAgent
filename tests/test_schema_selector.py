@@ -42,6 +42,8 @@ class TestSchemaSelector(unittest.TestCase):
             settings.templates_enabled = False
             settings.web_search_enabled = False
             settings.browser_enabled = False
+            settings.schema_intent_match_enabled = True
+            settings.schema_intent_min_score = 2.0
 
             names = select_tool_names(
                 registry=registry,
@@ -59,6 +61,8 @@ class TestSchemaSelector(unittest.TestCase):
     def _code_settings(self, mock_settings: MagicMock) -> None:
         settings = mock_settings.return_value
         settings.schema_mcp_max_tools = 8
+        settings.schema_intent_match_enabled = True
+        settings.schema_intent_min_score = 2.0
         settings.multi_agent_enabled = False
         settings.schedule_enabled = False
         settings.rag_enabled = False
@@ -130,6 +134,36 @@ class TestSchemaSelector(unittest.TestCase):
                 has_session_goal=False,
             )
             self.assertIn("write_file", names)
+
+    def test_grep_intent_includes_search_files(self) -> None:
+        registry = self._registry(["read_file", "search_files", "run_command", "finish_task"])
+        with patch("agent.tools.schema_selector.get_settings") as mock_settings:
+            self._code_settings(mock_settings)
+            settings = mock_settings.return_value
+            settings.schema_intent_match_enabled = True
+            settings.schema_intent_min_score = 2.0
+            names = select_tool_names(
+                registry=registry,
+                step=1,
+                goal="用 grep 搜索项目里哪里用了 SessionBusy",
+                loaded_skills=[],
+                recent_tool_names=[],
+                subagent_depth=0,
+                has_session_goal=False,
+            )
+            self.assertIn("search_files", names)
+
+    def test_score_tool_intent_alias(self) -> None:
+        from agent.tools.schema_selector import score_tool_intent
+
+        score = score_tool_intent(
+            "search_files",
+            "Search for files matching a regex pattern",
+            "grep SessionBusy across the repo",
+            recent_tool_names=[],
+            step=1,
+        )
+        self.assertGreaterEqual(score, 5.0)
 
     def test_openai_schemas_subset(self) -> None:
         registry = self._registry(["read_file", "write_file", "finish_task"])

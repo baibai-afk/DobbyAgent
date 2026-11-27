@@ -31,13 +31,24 @@ class RunPythonTool(Tool):
             "required": [],
         }
 
-    def run(self, code: str | None = None, path: str | None = None, **_: Any) -> ToolResult:
+    def run(
+        self,
+        code: str | None = None,
+        path: str | None = None,
+        *,
+        memory: Any = None,
+        **_: Any,
+    ) -> ToolResult:
         if not code and not path:
             return ToolResult(success=False, output="Provide either code or path.")
         if code and path:
             return ToolResult(success=False, output="Provide only one of code or path.")
 
         settings = get_settings()
+
+        blocked = _guard_python(code=code, path=path, memory=memory)
+        if blocked is not None:
+            return blocked
 
         if path:
             try:
@@ -56,6 +67,38 @@ class RunPythonTool(Tool):
             return run_in_container(shell_cmd, timeout=settings.shell_timeout, readonly=False)
 
         return _run_local_python(code, path, settings.shell_timeout)
+
+
+_MAX_SCAN_BYTES = 200_000
+
+
+def _guard_python(*, code: str | None, path: str | None, memory: Any) -> ToolResult | None:
+    """Hard deny destructive Python before it runs (inline code or a .py file).
+
+    ``run_python`` is a second way to reach the shell — ``os.system("rm -rf /")``
+    never goes through ``run_command`` — so the same rule set is applied here.
+    """
+    if not get_settings().dangerous_command_block_enabled:
+        return None
+
+    from agent.i18n.messages import locale_from_mem
+    from agent.security.command_guard import block_message, scan_python_code
+
+    source = code or ""
+    if not source and path:
+        try:
+            target = _resolve_safe_path(path)
+            if target.is_file() and target.stat().st_size <= _MAX_SCAN_BYTES:
+                source = target.read_text(encoding="utf-8", errors="replace")
+        except (OSError, PermissionError):
+            return None
+    if not source:
+        return None
+
+    risk = scan_python_code(source)
+    if risk is None:
+        return None
+    return ToolResult(success=False, output=block_message(risk, locale_from_mem(memory)))
 
 
 def _run_local_python(code: str | None, path: str | None, timeout: int) -> ToolResult:

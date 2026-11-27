@@ -14,11 +14,15 @@ from agent.tools.base import Tool, ToolRegistry
 from agent.tools.browser_tools import (
     BrowserClickTool,
     BrowserCloseTool,
+    BrowserEvaluateTool,
     BrowserExtractTool,
+    BrowserFillFormTool,
+    BrowserHoverTool,
     BrowserNavigateTool,
     BrowserPressTool,
     BrowserScreenshotTool,
     BrowserScrollTool,
+    BrowserSelectTool,
     BrowserSnapshotTool,
     BrowserTypeTool,
     BrowserWaitTool,
@@ -26,7 +30,7 @@ from agent.tools.browser_tools import (
 from agent.tools.collaborative_reason import CollaborativeReasonTool
 from agent.tools.edit import EditFileTool
 from agent.tools.extract_page import ExtractPageTool
-from agent.tools.file import ListDirectoryTool, ReadFileTool, WriteFileTool
+from agent.tools.file import ListDirectoryTool, ReadFileTool, RevertFileTool, WriteFileTool
 from agent.tools.finish import FinishTaskTool
 from agent.tools.http import HttpRequestTool
 from agent.tools.media import AnalyzeImageTool, GenerateImageTool, TextToSpeechTool
@@ -47,6 +51,7 @@ _CORE_TOOL_CLASSES: list[type[Tool]] = [
     ReadFileTool,
     WriteFileTool,
     EditFileTool,
+    RevertFileTool,
     ListDirectoryTool,
     SearchFilesTool,
     RunCommandTool,
@@ -73,6 +78,10 @@ _WEB_TOOL_CLASSES: list[type[Tool]] = [
     BrowserClickTool,
     BrowserTypeTool,
     BrowserPressTool,
+    BrowserHoverTool,
+    BrowserSelectTool,
+    BrowserEvaluateTool,
+    BrowserFillFormTool,
     BrowserCloseTool,
     AnalyzeImageTool,
     GenerateImageTool,
@@ -109,6 +118,17 @@ def _register_web_tools(registry: ToolRegistry) -> None:
         registry.register(FactCheckTool())
 
 
+def _register_git_tools(registry: ToolRegistry) -> None:
+    """Register native git tools when enabled (they degrade gracefully without a repo)."""
+    settings = get_settings()
+    if not settings.git_tools_enabled:
+        return
+    from agent.tools.git import GIT_TOOL_CLASSES
+
+    for tool_cls in GIT_TOOL_CLASSES:
+        registry.register(tool_cls())
+
+
 def _register_mcp_tools(registry: ToolRegistry, *, role: str | None = None) -> list[str]:
     settings = get_settings()
     errors: list[str] = []
@@ -124,7 +144,7 @@ def _register_mcp_tools(registry: ToolRegistry, *, role: str | None = None) -> l
             if not mcp_allowed_for_role(role, info.name):
                 continue
             registry.register(MCPToolAdapter(info))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - logged
         logger.warning("MCP tool registration failed: %s", exc)
         errors.append(str(exc))
     return errors
@@ -195,9 +215,13 @@ def _register_role_optional_tools(registry: ToolRegistry, allowed: frozenset[str
 
 def _register_tools_for_role(registry: ToolRegistry, allowed: frozenset[str]) -> None:
     settings = get_settings()
-    for tool_cls in _CORE_TOOL_CLASSES + _WEB_TOOL_CLASSES:
+    from agent.tools.git import GIT_TOOL_CLASSES
+
+    for tool_cls in _CORE_TOOL_CLASSES + _WEB_TOOL_CLASSES + list(GIT_TOOL_CLASSES):
         tool = tool_cls()
         if tool.name not in allowed:
+            continue
+        if tool.name.startswith("git_") and not settings.git_tools_enabled:
             continue
         if not _web_tool_enabled(tool.name, settings):
             continue
@@ -367,6 +391,7 @@ def build_agent_registry(memory: TaskMemory | None = None) -> ToolRegistry:
         _apply_operator_role_filter(registry, memory)
         return registry
     _register_core_tools(registry)
+    _register_git_tools(registry)
     _register_web_tools(registry)
     mcp_errors = _register_mcp_tools(registry)
     if memory is not None:

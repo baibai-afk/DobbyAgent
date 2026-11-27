@@ -4,10 +4,16 @@ from pathlib import Path
 from typing import Any
 
 from agent.config import get_settings
+from agent.file_snapshots import restore_snapshot, snapshot_before_write
 from agent.ingest.parsers import is_document_path, parse_document
 from agent.tools.base import Tool, ToolResult
 
 MAX_FILE_BYTES = 100_000
+
+READ_BEFORE_EDIT_HINT = (
+    "WARNING: read_file was not called on this path in the current session. "
+    "Read the file first to avoid wrong edits."
+)
 
 
 def _resolve_safe_path(path: str) -> Path:
@@ -40,7 +46,7 @@ class ReadFileTool(Tool):
             "required": ["path"],
         }
 
-    def run(self, path: str, **_: Any) -> ToolResult:
+    def run(self, path: str, *, memory: Any = None, **_: Any) -> ToolResult:
         try:
             target = _resolve_safe_path(path)
             if not target.exists():
@@ -63,6 +69,8 @@ class ReadFileTool(Tool):
                     header += f" pages={result.pages}"
                 if result.truncated:
                     header += " (truncated)"
+                if memory is not None and hasattr(memory, "mark_file_read"):
+                    memory.mark_file_read(path)
                 return ToolResult(success=True, output=f"{header}\n\n{result.text}")
             if size > MAX_FILE_BYTES:
                 return ToolResult(
@@ -70,6 +78,8 @@ class ReadFileTool(Tool):
                     output=f"File too large ({size} bytes). Max {MAX_FILE_BYTES} bytes.",
                 )
             content = target.read_text(encoding="utf-8", errors="replace")
+            if memory is not None and hasattr(memory, "mark_file_read"):
+                memory.mark_file_read(path)
             return ToolResult(success=True, output=content)
         except PermissionError as exc:
             return ToolResult(success=False, output=str(exc))
@@ -91,16 +101,59 @@ class WriteFileTool(Tool):
             "required": ["path", "content"],
         }
 
-    def run(self, path: str, content: str, **_: Any) -> ToolResult:
+    def run(self, path: str, content: str, *, memory: Any = None, **_: Any) -> ToolResult:
         try:
             target = _resolve_safe_path(path)
+            read_warning = ""
+            if (
+                target.exists()
+                and target.is_file()
+                and memory is not None
+                and hasattr(memory, "file_was_read")
+                and not memory.file_was_read(path)
+            ):
+                read_warning = READ_BEFORE_EDIT_HINT + "\n"
             target.parent.mkdir(parents=True, exist_ok=True)
+            snapshot_before_write(memory, path, target)
             target.write_text(content, encoding="utf-8")
-            return ToolResult(success=True, output=f"Wrote {len(content)} bytes to {path}")
+            if memory is not None and hasattr(memory, "mark_file_read"):
+                memory.mark_file_read(path)
+            return ToolResult(
+                success=True,
+                output=f"{read_warning}Wrote {len(content)} bytes to {path}",
+            )
         except PermissionError as exc:
             return ToolResult(success=False, output=str(exc))
         except OSError as exc:
             return ToolResult(success=False, output=f"Failed to write file: {exc}")
+
+
+class RevertFileTool(Tool):
+    name = "revert_file"
+    description = (
+        "Undo the most recent write_file/edit_file on a file by restoring its "
+        "pre-edit snapshot. Only works for edits made in the current session."
+    )
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path to the file to revert",
+                },
+            },
+            "required": ["path"],
+        }
+
+    def run(self, path: str, *, memory: Any = None, **_: Any) -> ToolResult:
+        try:
+            target = _resolve_safe_path(path)
+        except PermissionError as exc:
+            return ToolResult(success=False, output=str(exc))
+        ok, message = restore_snapshot(memory, path, target)
+        return ToolResult(success=ok, output=message)
 
 
 class ListDirectoryTool(Tool):

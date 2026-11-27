@@ -414,3 +414,165 @@ class BrowserCloseTool(Tool):
         if result.success:
             memory.browser_session_id = None
         return result
+
+
+class BrowserHoverTool(Tool):
+    name = "browser_hover"
+    description = "Hover over an element by CSS selector (e.g. to open a dropdown menu)."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "CSS selector"},
+            },
+            "required": ["selector"],
+        }
+
+    def run(self, selector: str, memory: TaskMemory | None = None, **_: Any) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.hover(session, selector)
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserSelectTool(Tool):
+    name = "browser_select"
+    description = "Select an option in a <select> dropdown by value, label, or index."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string", "description": "CSS selector for the select element"},
+                "value": {"type": "string", "description": "Option value attribute"},
+                "label": {"type": "string", "description": "Visible option label"},
+                "index": {"type": "integer", "description": "Zero-based option index"},
+            },
+            "required": ["selector"],
+        }
+
+    def run(
+        self,
+        selector: str,
+        value: str | None = None,
+        label: str | None = None,
+        index: int | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.select_option(
+                session,
+                selector,
+                value=value,
+                label=label,
+                index=index,
+            )
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserEvaluateTool(Tool):
+    name = "browser_evaluate"
+    description = "Run JavaScript in the page context and return the serialized result."
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "expression": {
+                    "type": "string",
+                    "description": "JavaScript expression or function body to evaluate",
+                },
+                "arg": {
+                    "description": "Optional JSON-serializable argument passed to the expression",
+                },
+            },
+            "required": ["expression"],
+        }
+
+    def run(
+        self,
+        expression: str,
+        arg: Any = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+        if not expression.strip():
+            return ToolResult(success=False, output="expression is required")
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.evaluate_js(session, expression, arg=arg)
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
+
+
+class BrowserFillFormTool(Tool):
+    name = "browser_fill_form"
+    description = (
+        "Fill multiple form fields in one step. Each field: {selector, value, type?} "
+        "where type is text|select|checkbox (default text)."
+    )
+
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "selector": {"type": "string"},
+                            "value": {},
+                            "type": {"type": "string", "enum": ["text", "select", "checkbox"]},
+                            "label": {"type": "string", "description": "For select fields"},
+                            "index": {"type": "integer", "description": "For select fields"},
+                        },
+                        "required": ["selector"],
+                    },
+                    "description": "Fields to fill",
+                },
+                "submit_selector": {
+                    "type": "string",
+                    "description": "Optional submit button selector to click after filling",
+                },
+            },
+            "required": ["fields"],
+        }
+
+    def run(
+        self,
+        fields: list[dict[str, Any]],
+        submit_selector: str | None = None,
+        memory: TaskMemory | None = None,
+        **_: Any,
+    ) -> ToolResult:
+        settings = get_settings()
+        if not settings.browser_enabled:
+            return ToolResult(success=False, output="Browser tools are disabled.")
+
+        def build_output() -> str:
+            session, session_id = resolve_session(memory)
+            message = actions.fill_form(session, fields, submit_selector=submit_selector)
+            return f"{message}\nSession: {session_id}"
+
+        return _browser_tool_call(build_output)
