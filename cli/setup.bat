@@ -4,7 +4,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 
 
-REM Orion Agent — one-click environment setup (Windows)
+REM Orion Agent - one-click environment setup (Windows)
 
 cd /d "%~dp0\.."
 

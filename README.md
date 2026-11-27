@@ -21,6 +21,19 @@ cli/setup.bat
 
 会自动：创建 `.venv`、安装依赖（含 web 扩展）、从 `.env.example` 生成 `.env`、设置 `WORKSPACE_ROOT`、安装 Playwright Chromium。完成后编辑 `.env` 填入 API Key，再运行 `start.bat`（Desktop）或 `cli/chat.bat` / `agent chat`（TUI）。
 
+**Windows 安装包（Electron）：**
+
+```bat
+npm run dist:win
+```
+
+产物：`release/Orion Agent Setup 0.2.0.exe`。未签名的安装包可能触发 SmartScreen；有 Authenticode 证书时可签名：
+
+```powershell
+$env:SIGNTOOL_CERT = "YourCertThumbprintOrPfxPath"
+.\scripts\sign-installer.ps1
+```
+
 **Setup 选项：**
 
 ```bat
@@ -841,9 +854,13 @@ agent browser status
 | `web_search` | 多后端搜索（Bing / Google / DuckDuckGo，无需 API Key） |
 | `extract_page` | 静态 HTML 文章提取（`trafilatura`） |
 | `browser_navigate` | 在无头 Chromium 中打开 URL |
+| `browser_snapshot` | 可交互元素 + accessibility tree（先 snapshot 再 click） |
 | `browser_screenshot` | 截取页面截图 |
 | `browser_extract` | 从当前页面提取可见文本 |
-| `browser_click` / `browser_type` | 与页面交互（需批准） |
+| `browser_hover` / `browser_select` | 悬停菜单 / 下拉选择 |
+| `browser_fill_form` | 批量填表 |
+| `browser_evaluate` | 在页面执行 JavaScript |
+| `browser_click` / `browser_type` | 与页面交互（需批准；可信域名可免审批） |
 | `browser_close` | 关闭浏览器会话 |
 | `analyze_image` | 视觉模型对图像文件进行问答 |
 | `generate_image` | 通过 LiteLLM 文生图 |
@@ -854,6 +871,7 @@ agent browser status
 
 ```env
 BROWSER_ENABLED=true
+BROWSER_TRUSTED_HOSTS=localhost,127.0.0.1
 WEB_SEARCH_ENABLED=true
 WEB_SEARCH_BACKENDS=bing,google,duckduckgo
 WEB_EXTRACT_MAX_CHARS=8000
@@ -871,7 +889,22 @@ COLLABORATIVE_CRITIC_MODEL=claude-3-5-sonnet-20241022
 agent schedule add "Web Digest" --template web_digest --push ops
 ```
 
-**安全提示：** `browser_click` 和 `browser_type` 可与实时网站交互。仅对可信站点结合 `SCHEDULE_AUTO_APPROVE` 使用。
+**安全提示：** `browser_click`、`browser_type`、`browser_select` 等可与实时网站交互。在 `.env` 中设置 `BROWSER_TRUSTED_HOSTS=localhost,127.0.0.1` 可对匹配域名跳过审批。
+
+**Chrome DevTools MCP（操控已打开的 Chrome）：**
+
+1. 用远程调试端口启动 Chrome（Windows 示例）：
+
+```powershell
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\Google\Chrome\User Data"
+```
+
+2. 将 `mcp.json.example` 中的 `chrome_devtools` 复制到 `.agent/mcp.json` 并设 `"enabled": true`
+3. 验证：`agent mcp test chrome_devtools`
+
+Agent 将获得 `mcp_chrome_devtools__*` 工具（console、network、click 等），适合已登录页面。与 Playwright `browser_*` 是不同会话。
+
+远程集成应使用 MCP 或 CLI 脚本 — 桌面版可在右侧预览面板查看 Playwright Live Browser 截图。
 
 ## 多模态 I/O（CLI/TUI）
 
@@ -953,9 +986,12 @@ MEMORY_RECALL_MAX_CHARS=800
 ```bash
 agent mcp list
 agent mcp test filesystem
+agent mcp test chrome_devtools
 ```
 
 MCP 工具默认需用户批准（`mcp_*`）。只读集成可在各服务器设置 `"require_approval": false`。
+
+**Chrome DevTools**（连接 `--remote-debugging-port=9222` 的 Chrome）：在 `.agent/mcp.json` 启用 `chrome_devtools` 服务器（见 `mcp.json.example`）。
 
 ## 工具执行层
 
@@ -1271,8 +1307,11 @@ Trace 文件位于 `.agent/runs/<run_id>/`。Template packs 放在 `.agent/templ
 | `ANTHROPIC_API_KEY` | — | Anthropic Claude |
 | `DEEPSEEK_API_KEY` | — | DeepSeek |
 | `DEFAULT_MODEL` | `deepseek/deepseek-chat` | 默认对话模型（LiteLLM 格式） |
-| `LLM_TIMEOUT` | `60` | 单次 LLM 请求超时（秒） |
-| `LLM_RETRIES` | `2` | LLM 失败重试次数 |
+| `LLM_TIMEOUT` | `300` | 硬上限：单次请求最多等这么久没有数据（秒）；连接失败仍会在 20 秒内快速报错 |
+| `LLM_FIRST_BYTE_TIMEOUT` | `60` | 首字节超时：发出请求后这么久没收到任何数据就判定卡住并重试一次（秒）；`0` 关闭 |
+| `LLM_RETRIES` | `1` | 超时 / 断连后的额外重试次数（由本程序显式执行，不再叠加 LiteLLM 内部重试） |
+| `CONTEXT_MAX_CHARS` | `80000` | 单次请求发送给模型的历史总量上限（字符）；超出部分从最早处按「工具调用+结果」整块折叠成摘要。`0` 不限 |
+| `CONTEXT_KEEP_RECENT_MESSAGES` | `40` | 折叠时始终原样保留的最近消息条数 |
 | `LLM_STREAM_ENABLED` | `true` | TUI 流式输出 thought；关则等完整响应 |
 
 ### Agent 核心
@@ -1286,9 +1325,9 @@ Trace 文件位于 `.agent/runs/<run_id>/`。Template packs 放在 `.agent/templ
 | `PLANNING_REQUIRE_KEYWORD` | `true` | 需含规划触发词（implement/fix/调研等）才规划 |
 | `SESSION_CHECKPOINT_STEPS` | `5` | 每 N 步写入 `.agent/sessions.db`；`0` 关闭 |
 | `PROMPT_INCLUDE_SKILL_BODIES` | `false` | 为 `true` 时在 system prompt 嵌入完整 Skill 正文 |
-| `MEMORY_KEEP_TURNS` | `4` | 上下文压缩时保留的最近对话轮数 |
+| `MEMORY_KEEP_TURNS` | `8` | 上下文压缩时保留的最近对话轮数 |
 | `MEMORY_COMPRESS_AFTER_STEPS` | `10` | 超过此步数后开始压缩历史消息 |
-| `TOOL_RESULT_MAX_CHARS` | `400` | 写入 LLM 上下文/tool 事件的单条结果截断长度 |
+| `TOOL_RESULT_MAX_CHARS` | `2000` | 写入 LLM 上下文/tool 事件的单条结果截断长度 |
 | `INCREMENTAL_COMPRESS_ENABLED` | `true` | 逐步压缩旧 tool 结果以省 token |
 | `SHELL_TIMEOUT` | `30` | `run_command` 超时（秒） |
 
@@ -1446,7 +1485,7 @@ PDF/DOCX/XLSX 读取需 `pip install -e ".[docs]"`。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `PAOR_ENABLED` | `true` | 每步 Act 后启发式 **Observe**（无额外 LLM） |
+| `PAOR_ENABLED` | `false` | 每步 Act 后启发式 **Observe**（无额外 LLM） |
 | `REFLECTION_ENABLED` | `false` | **Reflect** 阶段：评估进度并写入 system prompt |
 | `REFLECTION_LLM_ENABLED` | `false` | Reflect 使用额外 LLM 调用（JSON verdict） |
 | `REPLAN_ENABLED` | `false` | 允许 **Replan** 动态修改计划 |
@@ -1477,7 +1516,7 @@ PDF/DOCX/XLSX 读取需 `pip install -e ".[docs]"`。
 | `SQLITE_MAX_ROWS` | `200` | SQL 查询结果最大行数 |
 | `SQLITE_QUERY_TIMEOUT` | `30` | SQLite 连接超时（秒） |
 | `SCHEMA_TRIM_ENABLED` | `false` | 按意图裁剪发给 LLM 的工具 schema |
-| `SCHEMA_MCP_MAX_TOOLS` | `8` | schema 裁剪时 MCP 工具最多保留数 |
+| `SCHEMA_MCP_MAX_TOOLS` | `12` | schema 裁剪时 MCP 工具最多保留数 |
 
 ### 高级 / 差异化
 

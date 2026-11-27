@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
-REM Orion Agent — install schedule daemon as Windows service (NSSM)
+REM Orion Agent - install schedule daemon as Windows service (NSSM)
 cd /d "%~dp0\.."
 
 echo.

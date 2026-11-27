@@ -23,7 +23,7 @@ Or on Windows, double-click **`start.bat`** in the repository root (auto-install
 This starts:
 
 1. Python API on `http://127.0.0.1:8770` (`agent desktop serve`)
-2. Vite dev server on `http://localhost:5173`
+2. Vite dev server on `http://localhost:8780` (override with `VITE_DEV_PORT`)
 3. Electron window
 
 API only (debug):

@@ -1,7 +1,6 @@
-@echo off
-setlocal EnableExtensions
+@echo off&setlocal EnableExtensions
 
-REM Orion Agent Desktop — one-click dev launcher (Windows)
+REM Orion Agent Desktop - one-click dev launcher (Windows)
 cd /d "%~dp0"
 set "ROOT=%CD%"
 
@@ -75,9 +74,11 @@ if not exist "electron\dist\main.js" (
 echo.
 echo Starting API + Vite + Electron...
 echo   API:  http://127.0.0.1:8770
-echo   UI:   http://localhost:5173
+echo   UI:   http://localhost:8780
 echo   Close this window or press Ctrl+C to stop.
 echo.
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-dev-ports.ps1"
 
 call npm run dev
 set "EXIT_CODE=%ERRORLEVEL%"

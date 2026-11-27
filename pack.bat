@@ -114,6 +114,12 @@ if errorlevel 1 (
 
 
 
+echo [INFO] Building orion-context helper (optional, requires .NET SDK)...
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\build-orion-context.ps1"
+
+
+
 echo [INFO] Running electron-builder...
 
 set CSC_IDENTITY_AUTO_DISCOVERY=false

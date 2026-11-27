@@ -3,10 +3,10 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 
 REM ---------------------------------------------------------------------------
-REM  push-github.bat — 提交并推送到 GitHub（不含个人痕迹、不含 Co-authored-by）
-REM  用法:
-REM    push-github.bat "提交说明"
-REM    push-github.bat "提交说明" --force   （远程分叉时用 force-with-lease）
+REM  push-github.bat - ?????? GitHub?????????? Co-authored-by?
+REM  ??:
+REM    push-github.bat "????"
+REM    push-github.bat "????" --force   ??????? force-with-lease?
 REM ---------------------------------------------------------------------------
 
 set "GIT=C:\Program Files\Git\cmd\git.exe"
@@ -22,7 +22,7 @@ if "%MSG%"=="" (
   exit /b 1
 )
 
-REM --- 暂存变更，排除个人/本地痕迹 ---
+REM --- ?????????/???? ---
 "%GIT%" add -A
 "%GIT%" reset -- frontend/tsconfig.tsbuildinfo 2>nul
 "%GIT%" reset -- .commitmsg.tmp 2>nul
@@ -38,7 +38,7 @@ if %ERRORLEVEL%==0 (
 echo Staged changes:
 "%GIT%" diff --cached --stat
 
-REM --- 作者信息：沿用仓库最近一次提交（不修改 git config）---
+REM --- ??????????????????? git config?---
 set "AUTHOR_NAME="
 set "AUTHOR_EMAIL="
 for /f "usebackq tokens=1,2 delims=|" %%a in (`"%GIT%" log -1 --format^="%%an^|%%ae" 2^>nul`) do (
@@ -55,7 +55,7 @@ set "GIT_AUTHOR_EMAIL=!AUTHOR_EMAIL!"
 set "GIT_COMMITTER_NAME=!AUTHOR_NAME!"
 set "GIT_COMMITTER_EMAIL=!AUTHOR_EMAIL!"
 
-REM --- 用 commit-tree 提交，绕过 Cursor 自动追加 Co-authored-by ---
+REM --- ? commit-tree ????? Cursor ???? Co-authored-by ---
 set "MSG_FILE=%TEMP%\orion-commit-msg-%RANDOM%.txt"
 > "!MSG_FILE!" echo %MSG%
 
@@ -88,7 +88,7 @@ echo.
 echo Created commit !NEW! on !BRANCH!
 "%GIT%" log -1 --oneline
 
-REM --- 推送 ---
+REM --- ?? ---
 if "!FORCE!"=="1" (
   echo Pushing with --force-with-lease to origin !BRANCH! ...
   "%GIT%" push --force-with-lease origin !BRANCH!
