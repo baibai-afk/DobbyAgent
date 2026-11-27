@@ -13,9 +13,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
     });
   } catch (e) {
-    const base = apiBase() || "(未配置 API 地址)";
+    const base = apiBase() || "(API URL not configured)";
     throw new Error(
-      `无法连接 Desktop API（${base}）。请确认已运行 agent desktop serve 或 npm run dev。${e instanceof Error ? ` ${e.message}` : ""}`
+      `Cannot connect to Desktop API (${base}). Make sure agent desktop serve or npm run dev is running.${e instanceof Error ? ` ${e.message}` : ""}`
     );
   }
   if (!res.ok) {
@@ -39,9 +39,9 @@ export const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 
 export function validateSkillId(name: string): string | null {
   const trimmed = name.trim();
-  if (!trimmed) return "请输入 skill-id";
+  if (!trimmed) return "Enter a skill-id";
   if (!SKILL_ID_PATTERN.test(trimmed)) {
-    return "skill-id 仅支持小写字母、数字、连字符与下划线，且须以字母或数字开头";
+    return "skill-id may only contain lowercase letters, numbers, hyphens, and underscores, and must start with a letter or number";
   }
   return null;
 }
@@ -54,11 +54,27 @@ export type AgentEvent = {
 
 export type PausedPayload = {
   type: "paused";
-  kind: "approval" | "ask_user" | "skill_proposal";
+  kind: "approval" | "ask_user" | "skill_proposal" | "step_limit";
   tool?: string;
   arguments?: Record<string, unknown>;
   question?: string;
   warning?: string | null;
+  /** Machine-readable reason code, e.g. "command_not_whitelisted" | "dangerous_tool". */
+  reason?: string | null;
+  /** "high" | "medium" | "low" */
+  risk?: string | null;
+  /** "tool" -> remember this tool for the session; "commands" -> trust all shell commands. */
+  trust_scope?: string | null;
+};
+
+export type ClientContextPayload = {
+  window_title: string;
+  process_name: string;
+  exe_path?: string;
+  pid?: number;
+  open_file_hint?: string;
+  page_title_hint?: string;
+  app_label?: string;
 };
 
 export type CustomModelEntry = {
@@ -91,17 +107,49 @@ export async function patchSettings(body: Record<string, unknown>) {
   });
 }
 
+export type EnvConfigField = {
+  id: string;
+  env_key: string | null;
+  type: "bool" | "int" | "float" | "str";
+  source: "env" | "stored";
+  value: boolean | number | string;
+};
+
+export type EnvConfigCategory = {
+  id: string;
+  fields: EnvConfigField[];
+};
+
+export type EnvConfigResponse = {
+  env_path: string;
+  env_exists: boolean;
+  categories: EnvConfigCategory[];
+};
+
+export async function getEnvConfig() {
+  return request<EnvConfigResponse>("/api/settings/env-config");
+}
+
+export async function patchEnvConfig(values: Record<string, boolean | number | string>) {
+  return request<EnvConfigResponse>("/api/settings/env-config", {
+    method: "PATCH",
+    body: JSON.stringify({ values }),
+  });
+}
+
 export type TestModelResult = {
   ok: boolean;
   model: string;
   reply?: string;
   error?: string;
+  elapsed_ms?: number;
 };
 
 export async function testModel(body: {
   model: string;
   api_base?: string;
   api_key?: string;
+  locale?: string;
 }) {
   return request<TestModelResult>("/api/settings/test-model", {
     method: "POST",
@@ -112,6 +160,51 @@ export async function testModel(body: {
 export async function listSessions(limit = 20, offset = 0) {
   return request<Array<{ id: string; title: string; updated_at: number }>>(
     `/api/sessions?limit=${limit}&offset=${offset}`
+  );
+}
+
+export type SessionSearchHit = {
+  id: string;
+  title: string;
+  updated_at: number;
+  snippet?: string;
+};
+
+/** Search session titles and message text (Cmd/Ctrl+K palette). */
+export async function searchSessions(query: string, limit = 20) {
+  return request<SessionSearchHit[]>(
+    `/api/sessions/search?q=${encodeURIComponent(query)}&limit=${limit}`
+  );
+}
+
+export type RunSummary = {
+  run_id: string;
+  session_id?: string | null;
+  goal?: string;
+  model?: string;
+  status?: string;
+  kind?: string;
+  role?: string;
+  started_at?: number;
+  finished_at?: number;
+  parent_run_id?: string;
+};
+
+export type RunEvent = {
+  type: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+};
+
+/** List recorded agent runs (requires trace_enabled). */
+export async function listRuns(limit = 50) {
+  return request<{ enabled: boolean; runs: RunSummary[] }>(`/api/runs?limit=${limit}`);
+}
+
+/** Full event log for one run, for replay. */
+export async function getRunDetail(runId: string) {
+  return request<{ meta: RunSummary; events: RunEvent[]; children: RunSummary[] }>(
+    `/api/runs/${encodeURIComponent(runId)}`
   );
 }
 
@@ -137,6 +230,21 @@ export async function getSessionDetail(sessionId: string) {
     pending?: PausedPayload | null;
     running?: boolean;
   }>(`/api/sessions/${sessionId}`);
+}
+
+export type SessionSyncPayload = {
+  session_id: string;
+  title: string;
+  running: boolean;
+  pending?: PausedPayload | null;
+  event_count: number;
+  events: AgentEvent[];
+};
+
+export async function syncSession(sessionId: string, after = 0) {
+  return request<SessionSyncPayload>(
+    `/api/sessions/${sessionId}/sync?after=${Math.max(0, after)}`
+  );
 }
 
 export async function createDraftSession(title: string) {
@@ -189,6 +297,52 @@ export async function goalAction(
       body: JSON.stringify({ action, description: description || "" }),
     }
   );
+}
+
+export type BrowserLiveState = {
+  active: boolean;
+  session_id?: string;
+  url?: string;
+  title?: string;
+  screenshot?: string;
+  viewport_width?: number;
+  viewport_height?: number;
+};
+
+export async function getBrowserState(sessionId: string, refresh = false) {
+  const q = refresh ? "?refresh=true" : "";
+  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser${q}`);
+}
+
+export async function postBrowserNavigate(sessionId: string, url: string) {
+  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/navigate`, {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  });
+}
+
+export async function postBrowserClick(
+  sessionId: string,
+  x: number,
+  y: number,
+  normalized = true
+) {
+  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/click`, {
+    method: "POST",
+    body: JSON.stringify({ x, y, normalized }),
+  });
+}
+
+export async function postBrowserType(
+  sessionId: string,
+  text: string,
+  selector?: string,
+  clear = true
+) {
+  return request<BrowserLiveState>(`/api/sessions/${sessionId}/browser/type`, {
+    method: "POST",
+    body: JSON.stringify({ text, selector: selector || null, clear }),
+  });
 }
 
 export async function attachToSession(sessionId: string, paths: string[]) {
@@ -270,6 +424,13 @@ export async function getMemory() {
   return request<Record<string, unknown>>("/api/memory");
 }
 
+export async function patchMemoryContent(content: string) {
+  return request<Record<string, unknown>>("/api/memory/content", {
+    method: "PATCH",
+    body: JSON.stringify({ content }),
+  });
+}
+
 export async function memoryAction(action: "index" | "export" | "cluster" | "decay") {
   return request<Record<string, unknown>>(`/api/memory/${action}`, { method: "POST", body: "{}" });
 }
@@ -298,6 +459,8 @@ export type KbDocument = {
   filename: string;
   collection: string;
   indexed_at?: number;
+  mtime?: number;
+  size_bytes?: number | null;
   stale?: boolean;
 };
 
@@ -446,6 +609,20 @@ export async function cancelChat(sessionId: string) {
   });
 }
 
+export async function cancelAllSessions() {
+  return request<{ status: string; count: number }>("/api/sessions/cancel-all", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function runTerminalCommand(command: string) {
+  return request<{ success: boolean; output: string; exit_code: number }>("/api/terminal/run", {
+    method: "POST",
+    body: JSON.stringify({ command }),
+  });
+}
+
 export async function* streamChat(
   body: {
     message: string;
@@ -455,6 +632,8 @@ export async function* streamChat(
     resume?: boolean;
     goal_mode?: boolean;
     plan_mode?: boolean;
+    client_context?: ClientContextPayload | null;
+    locale?: "en" | "zh";
   },
   signal?: AbortSignal
 ): AsyncGenerator<{ event: string; data: unknown }> {
@@ -505,6 +684,8 @@ export async function* streamResume(
     approved?: boolean;
     answer?: string;
     trust_tool?: boolean;
+    trust_all_commands?: boolean;
+    extra_steps?: number;
   },
   signal?: AbortSignal
 ): AsyncGenerator<{ event: string; data: unknown }> {

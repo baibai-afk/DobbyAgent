@@ -15,15 +15,17 @@ export function Page({
   subtitle,
   children,
   actions,
+  headerDivider = true,
 }: {
   title: string;
   subtitle?: string;
   children: ReactNode;
   actions?: ReactNode;
+  headerDivider?: boolean;
 }) {
   return (
     <div className="page-shell">
-      <header className="page-header shrink-0">
+      <header className={`page-header shrink-0 ${headerDivider ? "" : "page-header-plain"}`.trim()}>
         <div className="min-w-0">
           <h1 className="page-title">{title}</h1>
           {subtitle ? <p className="page-subtitle">{subtitle}</p> : null}
@@ -75,11 +77,23 @@ export function SectionTitle({ children, action }: { children: ReactNode; action
   );
 }
 
-export function EmptyState({ title, description }: { title: string; description?: string }) {
+export function EmptyState({
+  title,
+  description,
+  icon,
+  action,
+}: {
+  title: string;
+  description?: string;
+  icon?: ReactNode;
+  action?: ReactNode;
+}) {
   return (
     <div className="empty-state">
+      {icon ? <div className="empty-state-icon">{icon}</div> : null}
       <p className="empty-state-title">{title}</p>
       {description ? <p className="empty-state-desc">{description}</p> : null}
+      {action ? <div className="mt-4 flex items-center justify-center gap-2">{action}</div> : null}
     </div>
   );
 }
@@ -119,11 +133,11 @@ export function SegmentedPicker({
       <div className="segmented-control">
         <button
           type="button"
-          className={`segmented-item max-w-full ${open ? "segmented-item-active" : ""}`}
+          className={`segmented-item ${open ? "segmented-item-active" : ""}`}
           onClick={onToggle}
         >
           {icon}
-          <span className="truncate">{label}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{label}</span>
           <svg
             className="w-3 h-3 opacity-60 shrink-0"
             viewBox="0 0 24 24"

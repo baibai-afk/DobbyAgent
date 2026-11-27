@@ -6,6 +6,7 @@ import {
   BookOpen,
   Clock,
   Puzzle,
+  History,
   Settings,
   Plus,
   Search,
@@ -19,24 +20,43 @@ import { SessionFlyout } from "../components/SessionFlyout";
 import { ConnectionStatus } from "../components/ConnectionStatus";
 import { displaySessionTitle } from "../lib/sessionTitle";
 import { useChatContext } from "../context/ChatContext";
+import { useChatStream } from "../context/ChatStreamContext";
 import { useLayout } from "../context/LayoutContext";
+import { useI18n } from "../context/LocaleContext";
 import { OrionLogo } from "../components/OrionLogo";
+import { PanelResizeHandle } from "../components/PanelResizeHandle";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { ClipboardCaptureSidebarControls } from "../components/ClipboardCaptureSidebarControls";
+import { useHorizontalResize } from "../lib/useHorizontalResize";
+import type { MessageKey } from "../i18n";
 
-const NAV = [
-  { to: "/", label: "对话", icon: MessageSquare },
-  { to: "/skills", label: "技能", icon: Wand2 },
-  { to: "/memory", label: "记忆", icon: Brain },
-  { to: "/kb", label: "知识库", icon: BookOpen },
-  { to: "/schedule", label: "调度", icon: Clock },
-  { to: "/plugins", label: "插件", icon: Puzzle },
-  { to: "/settings", label: "设置", icon: Settings },
+const SIDEBAR_COLLAPSED_WIDTH = 72;
+
+const NAV: Array<{ to: string; labelKey: MessageKey; icon: typeof MessageSquare }> = [
+  { to: "/", labelKey: "nav.chat", icon: MessageSquare },
+  { to: "/skills", labelKey: "nav.skills", icon: Wand2 },
+  { to: "/memory", labelKey: "nav.memory", icon: Brain },
+  { to: "/kb", labelKey: "nav.kb", icon: BookOpen },
+  { to: "/schedule", labelKey: "nav.schedule", icon: Clock },
+  { to: "/plugins", labelKey: "nav.plugins", icon: Puzzle },
+  { to: "/runs", labelKey: "nav.runs", icon: History },
+  { to: "/settings", labelKey: "nav.settings", icon: Settings },
 ];
 
 const PAGE_SIZE = 20;
 
 export function Sidebar() {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const { sidebarCollapsed, toggleSidebar } = useLayout();
+  const { cancelActive, clearPaused, clearPausedForSession } = useChatStream();
+  const { width: sidebarWidth, beginResize: beginSidebarResize } = useHorizontalResize({
+    defaultWidth: 256,
+    minWidth: 200,
+    maxWidth: 320,
+    storageKey: "orion_sidebar_width",
+    enabled: !sidebarCollapsed,
+  });
   const { sessionId, setSessionId, clearSessionMessages, setPlanMode, sessionsEpoch } =
     useChatContext();
   const [recent, setRecent] = useState<Array<{ id: string; title: string }>>([]);
@@ -44,6 +64,7 @@ export function Sidebar() {
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [flyoutOpen, setFlyoutOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
   const chatNavRef = useRef<HTMLDivElement>(null);
 
   const reload = (nextOffset = 0, append = false) =>
@@ -66,7 +87,7 @@ export function Sidebar() {
     clearSessionMessages(null);
     setPlanMode(false);
     try {
-      const row = await createDraftSession("新建任务");
+      const row = await createDraftSession(t("session.newTask"));
       setSessionId(row.session_id);
     } catch {
       setSessionId(null);
@@ -74,13 +95,24 @@ export function Sidebar() {
     navigate("/");
   };
 
-  const onDeleteTask = async (id: string, e: React.MouseEvent) => {
+  const onDeleteTask = (id: string, title: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm("确定删除该任务？")) return;
+    setPendingDelete({ id, title });
+  };
+
+  const confirmDeleteTask = async () => {
+    if (!pendingDelete) return;
+    const { id } = pendingDelete;
+    setPendingDelete(null);
     try {
+      await cancelActive(id);
       await deleteSession(id);
+      clearPausedForSession(id);
       clearSessionMessages(id);
-      if (sessionId === id) setSessionId(null);
+      if (sessionId === id) {
+        setSessionId(null);
+        clearPaused();
+      }
       void reload(0, false);
     } catch {
       /* ignore */
@@ -91,25 +123,26 @@ export function Sidebar() {
   const filtered = recent.filter((s) => {
     if (!q) return true;
     const raw = (s.title || "").toLowerCase();
-    const display = displaySessionTitle(s.title).toLowerCase();
+    const display = displaySessionTitle(s.title, t("session.newTask")).toLowerCase();
     return raw.includes(q) || display.includes(q) || s.id.toLowerCase().includes(q);
   });
 
   return (
     <aside
-      className={`app-sidebar shrink-0 flex flex-col h-full transition-[width] duration-200 ease-out relative ${
-        sidebarCollapsed ? "w-[4.5rem]" : "w-64"
-      }`}
+      className="app-sidebar shrink-0 flex flex-col h-full relative"
+      style={{ width: sidebarCollapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth }}
     >
       <div className={`sidebar-header ${sidebarCollapsed ? "px-2 py-3" : "px-4 py-4"}`}>
         <div className={`flex items-center ${sidebarCollapsed ? "justify-center mb-3" : "gap-2.5 mb-4"}`}>
-          <div className="w-9 h-9 rounded-card bg-gradient-to-br from-accent/30 to-accent/10 flex items-center justify-center shrink-0 ring-1 ring-accent/35 shadow-lg shadow-accent/10">
-            <OrionLogo size={28} />
+          <div className="w-9 h-9 rounded-card bg-accent/[0.14] ring-1 ring-accent/25 flex items-center justify-center shrink-0">
+            <OrionLogo size={26} />
           </div>
           {!sidebarCollapsed && (
             <div className="min-w-0">
-              <div className="sidebar-brand-title">Orion Agent</div>
-              <div className="text-[11px] text-muted">Desktop · v0.1.0</div>
+              <div className="sidebar-brand-title">{t("sidebar.brand")}</div>
+              <div className="text-[11px] text-muted">
+                {t("sidebar.version", { version: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.1.0" })}
+              </div>
             </div>
           )}
         </div>
@@ -120,7 +153,7 @@ export function Sidebar() {
               <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted pointer-events-none" />
               <input
                 className="input pl-8 py-2"
-                placeholder="搜索任务"
+                placeholder={t("sidebar.searchTasks")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -129,7 +162,7 @@ export function Sidebar() {
               onClick={() => void onNewTask()}
               className="mt-3 btn-new-task"
             >
-              <Plus className="w-4 h-4" /> 新建任务
+              <Plus className="w-4 h-4" /> {t("sidebar.newTask")}
             </button>
           </>
         )}
@@ -138,7 +171,7 @@ export function Sidebar() {
           <button
             onClick={() => void onNewTask()}
             className="btn-new-task-icon"
-            title="新建任务"
+            title={t("sidebar.newTask")}
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -146,7 +179,8 @@ export function Sidebar() {
       </div>
 
       <nav className="sidebar-body">
-        {NAV.map(({ to, label, icon: Icon }) => {
+        {NAV.map(({ to, labelKey, icon: Icon }) => {
+          const label = t(labelKey);
           const isChat = to === "/";
           if (sidebarCollapsed && isChat) {
             return (
@@ -190,7 +224,7 @@ export function Sidebar() {
         {!sidebarCollapsed && (
           <>
             <div className="mt-5 mb-2 px-3 text-[11px] font-medium text-muted uppercase tracking-wider">
-              最近任务
+              {t("sidebar.recentTasks")}
             </div>
             <div className="mt-1 space-y-1 px-0.5">
               {filtered.map((s) => (
@@ -209,12 +243,12 @@ export function Sidebar() {
                       sessionId === s.id ? "text-foreground font-medium" : "text-foreground-muted"
                     }`}
                   >
-                    {displaySessionTitle(s.title) || s.id}
+                    {displaySessionTitle(s.title, t("session.newTask")) || s.id}
                   </button>
                   <button
-                    onClick={(e) => void onDeleteTask(s.id, e)}
+                    onClick={(e) => onDeleteTask(s.id, s.title, e)}
                     className="shrink-0 p-1.5 mr-1 rounded-control opacity-0 group-hover:opacity-100 text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                    title="删除任务"
+                    title={t("sidebar.deleteTask")}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -227,7 +261,7 @@ export function Sidebar() {
                 className="btn-sm w-full mt-2"
                 onClick={() => void reload(offset + PAGE_SIZE, true)}
               >
-                加载更多
+                {t("sidebar.loadMore")}
               </button>
             )}
           </>
@@ -236,24 +270,50 @@ export function Sidebar() {
 
       <div className={`sidebar-footer ${sidebarCollapsed ? "px-2" : ""}`}>
         {!sidebarCollapsed && <ConnectionStatus />}
+        {window.orionDesktop ? (
+          <ClipboardCaptureSidebarControls collapsed={sidebarCollapsed} />
+        ) : null}
         <button
           type="button"
           onClick={toggleSidebar}
           className={`w-full flex items-center gap-2 rounded-control text-xs text-muted hover:text-foreground hover:bg-card-elevated transition-colors ${
             sidebarCollapsed ? "justify-center p-2.5" : "px-3 py-2"
           }`}
-          title={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
+          title={sidebarCollapsed ? t("sidebar.expandSidebar") : t("sidebar.collapseSidebar")}
         >
           {sidebarCollapsed ? (
             <PanelLeftOpen className="w-4 h-4" />
           ) : (
             <>
               <PanelLeftClose className="w-4 h-4" />
-              收起侧栏
+              {t("sidebar.collapseSidebar")}
             </>
           )}
         </button>
       </div>
+      {!sidebarCollapsed && (
+        <PanelResizeHandle
+          edge="right"
+          label={t("sidebar.resizeSidebar")}
+          onBeginResize={beginSidebarResize}
+        />
+      )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={t("sidebar.deleteConfirmTitle")}
+        description={
+          pendingDelete
+            ? t("sidebar.deleteConfirmDescription", {
+                title: displaySessionTitle(pendingDelete.title, t("session.newTask")) || pendingDelete.id,
+              })
+            : undefined
+        }
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        variant="danger"
+        onConfirm={() => void confirmDeleteTask()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </aside>
   );
 }

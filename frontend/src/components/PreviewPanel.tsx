@@ -1,142 +1,153 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Pin, X } from "lucide-react";
-import { usePreview } from "../context/PreviewContext";
+import { usePreview, type PreviewTab } from "../context/PreviewContext";
+import { DiffPreview } from "./DiffPreview";
 import { PlanPreview } from "./PlanPreview";
 import { TextFilePreview } from "./TextFilePreview";
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { WebPreview } from "./WebPreview";
+import { BrowserLivePanel } from "./BrowserLivePanel";
+import { PanelResizeHandle } from "./PanelResizeHandle";
+import { useHorizontalResize } from "../lib/useHorizontalResize";
+import { ExternalLink, FolderOpen, Pin, X } from "lucide-react";
+import { openWorkspaceFile } from "../lib/openWorkspaceFile";
+import { useI18n } from "../context/LocaleContext";
 
-const PINNABLE_KINDS = new Set(["file", "plan", "url"]);
-const PREVIEW_WIDTH_KEY = "orion_preview_panel_width";
+const PINNABLE_KINDS = new Set(["file", "plan", "url", "browser", "diff"]);
+const PREVIEW_WIDTH_KEY = "orion_preview_panel_width_v3";
 const DEFAULT_PREVIEW_WIDTH = 380;
 const MIN_PREVIEW_WIDTH = 280;
-const MAX_PREVIEW_WIDTH_RATIO = 0.78;
+const MAX_PREVIEW_WIDTH_RATIO = 0.72;
 
-function clampPreviewWidth(width: number): number {
-  const max = Math.max(
+function maxPreviewWidth(): number {
+  return Math.max(
     MIN_PREVIEW_WIDTH,
     Math.floor(window.innerWidth * MAX_PREVIEW_WIDTH_RATIO)
   );
-  return Math.max(MIN_PREVIEW_WIDTH, Math.min(max, Math.round(width)));
 }
 
-function readStoredPreviewWidth(): number {
-  if (typeof window === "undefined") return DEFAULT_PREVIEW_WIDTH;
-  const stored = Number(sessionStorage.getItem(PREVIEW_WIDTH_KEY));
-  if (!Number.isFinite(stored) || stored <= 0) return DEFAULT_PREVIEW_WIDTH;
-  return clampPreviewWidth(stored);
+function baseName(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+function stripProtocol(url: string): string {
+  return url.replace(/^https?:\/\//, "");
 }
 
 export function PreviewPanel() {
   const {
     target,
+    tabs,
+    activeTabId,
+    activateTab,
+    closeTab,
     fileData,
     loading,
     error,
     close,
     previewPinned,
     togglePreviewPinned,
+    browserRefreshKey,
+    polling,
   } = usePreview();
-  const [panelWidth, setPanelWidth] = useState(readStoredPreviewWidth);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-
-  useEffect(() => {
-    sessionStorage.setItem(PREVIEW_WIDTH_KEY, String(panelWidth));
-  }, [panelWidth]);
-
-  useEffect(() => {
-    const onResize = () => {
-      setPanelWidth((current) => clampPreviewWidth(current));
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  const beginResize = useCallback(
-    (clientX: number) => {
-      dragRef.current = { startX: clientX, startWidth: panelWidth };
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-    },
-    [panelWidth]
-  );
-
-  useEffect(() => {
-    const onMove = (clientX: number) => {
-      if (!dragRef.current) return;
-      const delta = dragRef.current.startX - clientX;
-      setPanelWidth(clampPreviewWidth(dragRef.current.startWidth + delta));
-    };
-
-    const onMouseMove = (event: MouseEvent) => onMove(event.clientX);
-    const onTouchMove = (event: TouchEvent) => {
-      if (!dragRef.current || event.touches.length === 0) return;
-      event.preventDefault();
-      onMove(event.touches[0].clientX);
-    };
-    const onEnd = () => {
-      if (!dragRef.current) return;
-      dragRef.current = null;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", onEnd);
-    window.addEventListener("touchmove", onTouchMove, { passive: false });
-    window.addEventListener("touchend", onEnd);
-    window.addEventListener("touchcancel", onEnd);
-    return () => {
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", onEnd);
-      window.removeEventListener("touchmove", onTouchMove);
-      window.removeEventListener("touchend", onEnd);
-      window.removeEventListener("touchcancel", onEnd);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-  }, []);
+  const { t } = useI18n();
+  const { width: panelWidth, beginResize } = useHorizontalResize({
+    defaultWidth: DEFAULT_PREVIEW_WIDTH,
+    minWidth: MIN_PREVIEW_WIDTH,
+    maxWidth: maxPreviewWidth,
+    storageKey: PREVIEW_WIDTH_KEY,
+    storage: "sessionStorage",
+    edge: "left",
+  });
 
   if (!target) return null;
 
+  const tabLabel = (tab: PreviewTab): string => {
+    const item = tab.target;
+    switch (item.kind) {
+      case "plan":
+        return t("preview.planTitle");
+      case "diff":
+        return `Diff · ${baseName(item.path)}`;
+      case "browser":
+        return item.url ? stripProtocol(item.url).slice(0, 36) : t("preview.browserTitle");
+      case "file":
+        return baseName(item.path);
+      case "url":
+        return stripProtocol(item.url).slice(0, 36);
+    }
+  };
+
   const title =
     target.kind === "plan"
-      ? "执行计划"
-      : target.kind === "file"
-        ? fileData?.filename || target.path
-        : target.url.replace(/^https?:\/\//, "").slice(0, 48);
+      ? t("preview.planTitle")
+      : target.kind === "diff"
+        ? `Diff · ${target.path}`
+        : target.kind === "browser"
+          ? stripProtocol(target.url || "").slice(0, 48) || t("preview.browserTitle")
+          : target.kind === "file"
+            ? fileData?.filename || target.path
+            : stripProtocol(target.url).slice(0, 48);
 
   const openExternal = () => {
-    if (target.kind !== "url") return;
+    const url =
+      target.kind === "url"
+        ? target.url
+        : target.kind === "browser"
+          ? target.url
+          : null;
+    if (!url) return;
     if (window.orionDesktop?.openExternalUrl) {
-      void window.orionDesktop.openExternalUrl(target.url);
+      void window.orionDesktop.openExternalUrl(url);
     } else {
-      window.open(target.url, "_blank", "noopener,noreferrer");
+      window.open(url, "_blank", "noopener,noreferrer");
     }
   };
 
   return (
-    <aside
-      className="preview-panel min-h-0 self-stretch"
-      style={{ width: panelWidth }}
-    >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="拖动调整预览宽度"
-        title="拖动调整预览宽度"
-        className="absolute left-0 top-0 bottom-0 z-20 w-3 -translate-x-1/2 cursor-col-resize touch-none group"
-        onMouseDown={(event) => {
-          event.preventDefault();
-          beginResize(event.clientX);
-        }}
-        onTouchStart={(event) => {
-          if (event.touches.length === 0) return;
-          beginResize(event.touches[0].clientX);
-        }}
+    <>
+      <PanelResizeHandle
+        variant="inline"
+        edge="left"
+        label={t("preview.resize")}
+        onBeginResize={beginResize}
+      />
+      <aside
+        className="preview-panel min-h-0 self-stretch"
+        style={{ width: panelWidth }}
       >
-        <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-state-active/50 group-active:bg-state-active" />
-      </div>
+      {tabs.length > 0 && (
+        <div className="preview-tabstrip" role="tablist">
+          {tabs.map((tab) => (
+            <div
+              key={tab.id}
+              className={`preview-tab ${tab.id === activeTabId ? "preview-tab-active" : ""}`}
+              title={tabLabel(tab)}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab.id === activeTabId}
+                className="preview-tab-label"
+                onClick={() => activateTab(tab.id)}
+              >
+                {tabLabel(tab)}
+              </button>
+              <button
+                type="button"
+                className="preview-tab-close"
+                title={t("preview.closeTab")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeTab(tab.id);
+                }}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="preview-panel-header">
         <div className="flex-1 min-w-0">
           <div className="text-sm font-medium truncate" title={title}>
@@ -148,8 +159,18 @@ export function PreviewPanel() {
             </div>
           )}
         </div>
-        {target.kind === "url" && (
-          <button type="button" className="icon-btn" title="在浏览器打开" onClick={openExternal}>
+        {target.kind === "file" && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={t("workspaceFiles.openInApp")}
+            onClick={() => void openWorkspaceFile(target.path).catch((e) => window.alert(String(e)))}
+          >
+            <FolderOpen className="w-4 h-4" />
+          </button>
+        )}
+        {(target.kind === "url" || (target.kind === "browser" && target.url)) && (
+          <button type="button" className="icon-btn" title={t("preview.openInBrowser")} onClick={openExternal}>
             <ExternalLink className="w-4 h-4" />
           </button>
         )}
@@ -157,22 +178,18 @@ export function PreviewPanel() {
           <button
             type="button"
             className={`icon-btn ${previewPinned ? "text-accent" : ""}`}
-            title={
-              previewPinned
-                ? "取消固定"
-                : "固定预览（Agent 操作其他内容时不切换）"
-            }
+            title={previewPinned ? t("preview.unpin") : t("preview.pin")}
             onClick={togglePreviewPinned}
           >
             <Pin className={`w-4 h-4 ${previewPinned ? "fill-current" : ""}`} />
           </button>
         )}
-        <button type="button" className="icon-btn" title="关闭预览" onClick={close}>
+        <button type="button" className="icon-btn" title={t("preview.close")} onClick={close}>
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="preview-panel-body overflow-hidden !py-0 !px-0">
+      <div className="preview-panel-body overflow-hidden !py-0 !px-0 flex flex-col min-h-0 flex-1">
         {target.kind === "plan" && (
           <PlanPreview
             reasoning={target.reasoning}
@@ -180,13 +197,23 @@ export function PreviewPanel() {
             planNodes={target.planNodes}
           />
         )}
+        {target.kind === "diff" && (
+          <DiffPreview path={target.path} oldText={target.oldText} newText={target.newText} />
+        )}
         {loading && !fileData && target.kind === "file" && (
-          <div className="p-4 text-sm text-muted">加载中…</div>
+          <div className="p-4 text-sm text-muted">{t("preview.loading")}</div>
         )}
         {error && (
           <div className="p-4 text-sm text-red-300 whitespace-pre-wrap">{error}</div>
         )}
         {target.kind === "url" && !error && <WebPreview url={target.url} />}
+        {target.kind === "browser" && (
+          <BrowserLivePanel
+            sessionId={target.sessionId}
+            polling={polling}
+            refreshKey={browserRefreshKey}
+          />
+        )}
         {target.kind === "file" && fileData?.kind === "text" && (
           <TextFilePreview
             content={fileData.content || ""}
@@ -205,6 +232,7 @@ export function PreviewPanel() {
           />
         )}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

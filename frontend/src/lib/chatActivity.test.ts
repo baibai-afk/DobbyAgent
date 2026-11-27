@@ -3,6 +3,8 @@ import type { ChatItem } from "./chatTypes";
 import {
   DEFAULT_ACTIVITY_LABEL,
   deriveLiveActivity,
+  formatWaitDuration,
+  formatWaitSuffix,
   mergeAgentEventIntoMessages,
 } from "./chatActivity";
 
@@ -14,6 +16,46 @@ function agentItem(type: string, content: string, metadata?: Record<string, unkn
     at: Date.now(),
   };
 }
+
+describe("formatWaitDuration", () => {
+  it("formats seconds under a minute", () => {
+    expect(formatWaitDuration(42)).toBe("42s");
+  });
+
+  it("formats minutes with leftover seconds", () => {
+    expect(formatWaitDuration(750)).toBe("12m30s");
+    expect(formatWaitDuration(120)).toBe("2m");
+  });
+
+  it("formats hours with leftover minutes", () => {
+    expect(formatWaitDuration(73163)).toBe("20h19m");
+    expect(formatWaitDuration(7200)).toBe("2h");
+  });
+});
+
+describe("formatWaitSuffix", () => {
+  it("shows human-readable duration instead of raw seconds", () => {
+    const items = [agentItem("tool_call", "read_file", { step: 1 })];
+    const now = Date.now() + 73163 * 1000;
+    expect(formatWaitSuffix(items, undefined, now)).toBe(
+      "(20h19m) · seems stuck — try stopping and resending",
+    );
+  });
+
+  it("appends a stuck hint after 10 minutes without events", () => {
+    const items = [agentItem("tool_call", "read_file", { step: 1 })];
+    const now = Date.now() + 601 * 1000;
+    expect(formatWaitSuffix(items, undefined, now)).toBe(
+      "(10m1s) · seems stuck — try stopping and resending",
+    );
+  });
+
+  it("shows no stuck hint for short waits", () => {
+    const items = [agentItem("tool_call", "read_file", { step: 1 })];
+    const now = Date.now() + 5 * 1000;
+    expect(formatWaitSuffix(items, undefined, now)).toBe("(5s)");
+  });
+});
 
 describe("deriveLiveActivity", () => {
   it("returns null when not busy", () => {
@@ -39,22 +81,67 @@ describe("deriveLiveActivity", () => {
       agentItem("tool_call", "read_file", { step: 3 }),
     ];
     expect(deriveLiveActivity(items, true)).toBe(
-      "Subtask 2/5: Fix bug — 正在调用 read_file · 第 3 步…"
+      "Subtask 2/5: Fix bug — Calling read_file · step 3…"
     );
   });
 
   it("shows approval_required label", () => {
     const items = [agentItem("approval_required", "run_command")];
-    expect(deriveLiveActivity(items, true)).toBe("等待确认…");
+    expect(deriveLiveActivity(items, true, undefined, Date.now(), { awaitingApproval: true })).toBe(
+      "Waiting for approval…",
+    );
+  });
+
+  it("ignores approval_required when not paused", () => {
+    const items = [
+      agentItem("approval_required", "run_command"),
+      agentItem("status", "Running command"),
+    ];
+    expect(deriveLiveActivity(items, true, undefined, Date.now(), { awaitingApproval: false })).toBe(
+      "Running command",
+    );
   });
 
   it("falls back to default label", () => {
     const items = [{ kind: "user", id: "u1", content: "hi", at: 1 } as ChatItem];
     expect(deriveLiveActivity(items, true)).toBe(DEFAULT_ACTIVITY_LABEL);
   });
+
+  it("uses a transient progress ping while it is the newest event", () => {
+    const items = [
+      agentItem("tool_call", "read_file", { step: 1 }),
+      agentItem("status", "Running read_file…", { step: 1, transient: true }),
+    ];
+    expect(deriveLiveActivity(items, true)).toBe("Running read_file…");
+  });
+
+  it("ignores stale transient pings once newer events arrive", () => {
+    const items = [
+      agentItem("tool_call", "read_file", { step: 1 }),
+      agentItem("status", "Running read_file…", { step: 1, transient: true }),
+      agentItem("tool_result", "ok", { step: 1 }),
+      agentItem("tool_call", "edit_file", { step: 2 }),
+    ];
+    // Must not stay frozen on the already finished read_file ping.
+    expect(deriveLiveActivity(items, true)).toBe("Calling edit_file · step 2…");
+  });
 });
 
 describe("mergeAgentEventIntoMessages", () => {
+  it("merges consecutive plan_progress events", () => {
+    const first = mergeAgentEventIntoMessages([], {
+      type: "plan_progress",
+      content: "",
+      metadata: { subtask_total: 3, completed_index: 0, subtasks: ["a", "b", "c"] },
+    });
+    const second = mergeAgentEventIntoMessages(first, {
+      type: "plan_progress",
+      content: "",
+      metadata: { subtask_total: 3, completed_index: 1, subtasks: ["a", "b", "c"] },
+    });
+    expect(second.filter((i) => i.kind === "agent")).toHaveLength(1);
+    expect(second[0].kind === "agent" && second[0].event.metadata?.completed_index).toBe(1);
+  });
   it("appends a new agent event", () => {
     const next = mergeAgentEventIntoMessages([], {
       type: "status",

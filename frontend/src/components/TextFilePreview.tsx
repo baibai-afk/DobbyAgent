@@ -15,7 +15,7 @@ export function TextFilePreview({
     <div className="h-full flex flex-col min-h-0 preview-code-body">
       {truncated && (
         <div className="syntax-truncate-banner">
-          内容已截断（超过 100KB），仅显示前 100KB
+          Content truncated (over 100KB); showing first 100KB only
         </div>
       )}
       {filename ? (

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -35,12 +35,18 @@
   <body>
     <div class="box">
       <h1>Orion Agent</h1>
-      <p id="status">正在启动…</p>
+      <p id="status">Starting…</p>
     </div>
     <script>
       const params = new URLSearchParams(window.location.search);
       const status = params.get("status");
       if (status) document.getElementById("status").textContent = status;
+      const theme = params.get("theme");
+      if (theme === "light") {
+        document.body.style.background = "#f4f6f9";
+        document.body.style.color = "#1a1d24";
+        document.querySelector("p").style.color = "rgba(26, 29, 36, 0.65)";
+      }
     </script>
   </body>
 </html>

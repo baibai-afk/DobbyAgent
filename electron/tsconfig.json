@@ -8,5 +8,5 @@
     "esModuleInterop": true,
     "skipLibCheck": true
   },
-  "include": ["main.ts", "preload.ts"]
+  "include": ["main.ts", "preload.ts", "contextLaunch.ts", "contextLaunchQueue.ts", "contextMenu.ts", "clipboardCapture.ts", "clipboardCaptureConfig.ts", "clipboardClassify.ts", "clipboardSecrets.ts", "windowAwareness.ts", "windowAwarenessConfig.ts", "windowAwarenessPolicy.ts", "windowTitleHints.ts"]
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import { patchSessionTitle } from "../api/client";
+import { useI18n } from "../context/LocaleContext";
 
 type ChatSessionBarProps = {
   title: string;
@@ -19,6 +20,7 @@ export function ChatSessionBar({
   busy,
   onTitleSaved,
 }: ChatSessionBarProps) {
+  const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -71,7 +73,7 @@ export function ChatSessionBar({
             <button
               type="button"
               className="text-sm font-medium truncate text-foreground text-left hover:text-accent transition-colors"
-              title="点击重命名"
+              title={t("chat.renameHint")}
               onClick={() => setEditing(true)}
             >
               {title}
@@ -79,7 +81,7 @@ export function ChatSessionBar({
           )}
           {busy && (
             <span className="badge-running">
-              运行中
+              {t("chat.runningBadge")}
             </span>
           )}
         </div>

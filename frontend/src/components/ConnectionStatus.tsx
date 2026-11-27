@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { getHealth } from "../api/client";
+import { useI18n } from "../context/LocaleContext";
 
 export function ConnectionStatus() {
+  const { t } = useI18n();
   const [online, setOnline] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -28,14 +30,14 @@ export function ConnectionStatus() {
   return (
     <div
       className="connection-status"
-      title={online ? "Desktop API 已连接" : "Desktop API 离线，请确认后端已启动"}
+      title={online ? t("sidebar.connectionOnline") : t("sidebar.connectionOffline")}
     >
       <span
         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-          online ? "bg-accent shadow-[0_0_4px_rgba(38,196,133,0.4)]" : "bg-red-400"
+          online ? "bg-accent status-dot-online" : "bg-red-400"
         }`}
       />
-      <span className="truncate">{online ? "在线" : "离线"}</span>
+      <span className="truncate">{online ? t("sidebar.online") : t("sidebar.offline")}</span>
     </div>
   );
 }

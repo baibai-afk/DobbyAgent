@@ -17,7 +17,9 @@ import {
 } from "../api/client";
 
 import { useChatContext, type ChatMode } from "../context/ChatContext";
+import { useI18n } from "../context/LocaleContext";
 import { SegmentedPicker } from "./ui";
+import { formatCost, formatTokens, type UsageStats } from "../lib/usageStats";
 
 type ChatInputBarProps = {
   value: string;
@@ -27,6 +29,7 @@ type ChatInputBarProps = {
   busy: boolean;
   canCancel?: boolean;
   activityLabel?: string;
+  usage?: UsageStats;
   model: string;
   models: string[];
   customModelEntries?: CustomModelEntry[];
@@ -64,6 +67,7 @@ export function ChatInputBar({
   busy,
   canCancel,
   activityLabel,
+  usage,
   model,
   models,
   customModelEntries = [],
@@ -83,6 +87,7 @@ export function ChatInputBar({
   showInlineActivity = true,
 }: ChatInputBarProps) {
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [wsOpen, setWsOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [customModelOpen, setCustomModelOpen] = useState(false);
@@ -113,7 +118,7 @@ export function ChatInputBar({
       if (folder) onWorkspaceChange(folder);
       return;
     }
-    const manual = window.prompt("输入 workspace 文件夹路径", workspace);
+    const manual = window.prompt("Enter workspace folder path", workspace);
     if (manual?.trim()) onWorkspaceChange(manual.trim());
   };
 
@@ -173,6 +178,32 @@ export function ChatInputBar({
     <div className="chat-input-footer">
       <div className="max-w-4xl mx-auto w-full min-w-0 p-4">
       <div className="chat-input-shell min-w-0 w-full">
+        {usage?.hasData && (
+          <div
+            className="chat-usage-strip"
+            title={t("chat.usage.title", {
+              prompt: usage.total.promptTokens.toLocaleString(),
+              completion: usage.total.completionTokens.toLocaleString(),
+              calls: String(usage.total.calls),
+            })}
+          >
+            <span className="chat-usage-item">
+              {t("chat.usage.turn", { tokens: formatTokens(usage.currentTurn.totalTokens) })}
+            </span>
+            <span className="chat-usage-sep">·</span>
+            <span className="chat-usage-item">
+              {t("chat.usage.session", { tokens: formatTokens(usage.total.totalTokens) })}
+            </span>
+            {usage.total.cost > 0 && (
+              <>
+                <span className="chat-usage-sep">·</span>
+                <span className="chat-usage-item chat-usage-cost">
+                  {formatCost(usage.total.cost)}
+                </span>
+              </>
+            )}
+          </div>
+        )}
         {busy && activityLabel && showInlineActivity && (
           <div className="flex items-center gap-2 px-3 pb-2 text-xs text-muted">
             <span className="inline-flex gap-1">
@@ -193,36 +224,37 @@ export function ChatInputBar({
                 onPlanModeChange(false);
                 onChatModeChange("auto");
               }}
-              title="本条消息：自动模式"
+              title={t("chat.modes.auto")}
             >
-              自动
+              {t("chat.modes.auto")}
             </button>
             <button
               type="button"
-              className={`mode-toggle-btn ${chatMode === "goal" && !planMode ? "mode-toggle-btn-filled" : ""}`}
+              className={`mode-toggle-btn ${chatMode === "goal" ? "mode-toggle-btn-goal" : ""}`}
               disabled={busy}
               onClick={() => {
-                onPlanModeChange(false);
-                onChatModeChange("goal");
+                onChatModeChange(chatMode === "goal" ? "auto" : "goal");
               }}
-              title="本条消息：Goal 模式"
+              title={t("chat.modes.goalHint")}
             >
-              Goal
+              {t("chat.modes.goal")}
             </button>
             <button
               type="button"
-              className={`mode-toggle-btn ${planMode ? "mode-toggle-btn-filled" : ""}`}
+              className={`mode-toggle-btn ${planMode ? "mode-toggle-btn-plan" : ""}`}
               disabled={busy}
-              onClick={() => onPlanModeChange(!planMode)}
-              title="本条消息：Plan 模式（生成计划并在右侧预览）"
+              onClick={() => {
+                onPlanModeChange(!planMode);
+              }}
+              title={t("chat.modes.planHint")}
             >
-              Plan
+              {t("chat.modes.plan")}
             </button>
           </div>
           <button
             type="button"
             className="icon-btn"
-            title="附加文件"
+            title={t("common.attachFiles")}
             disabled={busy}
             onClick={() => void onPickAttach()}
           >
@@ -239,7 +271,7 @@ export function ChatInputBar({
 
         <textarea
           className="chat-textarea"
-          placeholder={chatMode === "goal" ? "描述本次任务目标…" : "输入消息..."}
+          placeholder={chatMode === "goal" ? t("chat.placeholders.goal") : t("chat.placeholders.message")}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
@@ -254,7 +286,7 @@ export function ChatInputBar({
           <div className="chat-toolbar-main">
             <div className="relative min-w-0" ref={wsRef}>
             <SegmentedPicker
-              className={compact ? "max-w-[120px]" : "max-w-[160px]"}
+              className="w-full min-w-0"
               label={workspaceLabel}
               icon={<FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-70" />}
               open={wsOpen}
@@ -280,7 +312,7 @@ export function ChatInputBar({
                   </button>
                 ))}
                 {!recentWorkspaces.length && (
-                  <div className="px-3 py-2 text-xs text-muted">暂无最近 workspace</div>
+                  <div className="px-3 py-2 text-xs text-muted">{t("common.noRecentWorkspaces")}</div>
                 )}
                 <button
                   type="button"
@@ -290,7 +322,7 @@ export function ChatInputBar({
                     void pickWorkspaceFolder();
                   }}
                 >
-                  选择文件夹…
+                  {t("common.chooseFolderEllipsis")}
                 </button>
               </div>
             </SegmentedPicker>
@@ -298,8 +330,8 @@ export function ChatInputBar({
 
             <div className="relative min-w-0" ref={modelRef}>
             <SegmentedPicker
-              className={compact ? "max-w-[120px]" : "max-w-[180px]"}
-              label={model ? modelLabel(model, customModelEntries) : "模型"}
+              className="w-full min-w-0"
+              label={model ? modelLabel(model, customModelEntries) : t("common.model")}
               icon={<Bot className="w-3.5 h-3.5 shrink-0 opacity-70" />}
               open={modelOpen}
               onToggle={(e) => {
@@ -331,32 +363,32 @@ export function ChatInputBar({
                     setCustomModelInput(model && !models.includes(model) ? model : "");
                   }}
                 >
-                  自定义…
+                  {t("common.custom")}
                 </button>
                 {customModelOpen && (
                   <div className="px-3 py-2 border-t border-border space-y-2 w-72">
                     <input
                       className="input text-sm"
-                      placeholder="显示名称（可选）"
+                      placeholder={t("chat.customModel.displayName")}
                       value={customModelLabel}
                       onChange={(e) => setCustomModelLabel(e.target.value)}
                     />
                     <input
                       className="input text-sm font-mono"
-                      placeholder="模型 ID，如 ollama/llama3.2"
+                      placeholder={t("chat.customModel.modelId")}
                       value={customModelInput}
                       onChange={(e) => setCustomModelInput(e.target.value)}
                     />
                     <input
                       className="input text-sm font-mono"
-                      placeholder="API Base（可选）"
+                      placeholder={t("chat.customModel.apiBase")}
                       value={customModelBase}
                       onChange={(e) => setCustomModelBase(e.target.value)}
                     />
                     <input
                       className="input text-sm"
                       type="password"
-                      placeholder="API Key（可选）"
+                      placeholder={t("chat.customModel.apiKey")}
                       value={customModelKey}
                       onChange={(e) => setCustomModelKey(e.target.value)}
                     />
@@ -366,14 +398,14 @@ export function ChatInputBar({
                         className="btn-sm flex-1"
                         onClick={() => void applyCustomModel(false)}
                       >
-                        本次使用
+                        {t("common.useOnce")}
                       </button>
                       <button
                         type="button"
                         className="btn-sm flex-1"
                         onClick={() => void applyCustomModel(true)}
                       >
-                        保存并选用
+                        {t("common.saveAndUse")}
                       </button>
                     </div>
                   </div>
@@ -383,9 +415,13 @@ export function ChatInputBar({
             </div>
 
             {!compact && (
-              <button type="button" className="pill-btn shrink-0" onClick={() => navigate("/skills")}>
-                <Hammer className="w-3.5 h-3.5" />
-                Skills
+              <button
+                type="button"
+                className="pill-btn shrink-0 chat-toolbar-skills max-w-full"
+                onClick={() => navigate("/skills")}
+              >
+                <Hammer className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t("nav.skills")}</span>
               </button>
             )}
           </div>
@@ -394,13 +430,13 @@ export function ChatInputBar({
             {!compact ? (
               <button type="button" className="pill-btn shrink-0" onClick={() => void pickWorkspaceFolder()}>
                 <Monitor className="w-3.5 h-3.5" />
-                选择文件夹
+                {t("common.chooseFolder")}
               </button>
             ) : (
               <button
                 type="button"
                 className="icon-btn shrink-0"
-                title="选择文件夹"
+                title={t("common.chooseFolder")}
                 onClick={() => void pickWorkspaceFolder()}
               >
                 <Monitor className="w-4 h-4" />
@@ -412,7 +448,7 @@ export function ChatInputBar({
                   type="button"
                   className="icon-btn shrink-0 text-state-running hover:bg-state-running/10 hover:text-state-running"
                   onClick={onCancel}
-                  title="暂停 Agent"
+                  title={t("chat.stopAgent")}
                 >
                   <Square className="w-4 h-4 fill-current" />
                 </button>
@@ -421,19 +457,19 @@ export function ChatInputBar({
                   type="button"
                   className="px-3 py-2 rounded-control border border-state-running/35 bg-state-running/10 text-state-running text-sm hover:bg-state-running/15 flex items-center gap-1.5 shrink-0 transition-colors"
                   onClick={onCancel}
-                  title="暂停 Agent"
+                  title={t("chat.stopAgent")}
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
-                  暂停
+                  {t("chat.pause")}
                 </button>
               )
             )}
             <button
               type="button"
-              className="send-btn shrink-0"
-              disabled={busy || !value.trim()}
+              className={`send-btn shrink-0 ${busy && value.trim() ? "send-btn-queue" : ""}`}
+              disabled={!value.trim()}
               onClick={onSend}
-              title="发送"
+              title={busy ? t("chat.queueSend") : t("chat.send")}
             >
               <Send className="w-4 h-4" />
             </button>

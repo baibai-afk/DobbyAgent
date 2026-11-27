@@ -22,6 +22,10 @@ function planModeStorageKey(sessionId: string | null): string {
   return `orion_plan_mode_${sessionId ?? PENDING_SESSION}`;
 }
 
+function chatModeStorageKey(sessionId: string | null): string {
+  return `orion_chat_mode_${sessionId ?? PENDING_SESSION}`;
+}
+
 type ChatContextValue = {
   sessionId: string | null;
   setSessionId: (id: string | null) => void;
@@ -41,6 +45,10 @@ type ChatContextValue = {
   clearSessionMessages: (id: string | null) => void;
   sessionsEpoch: number;
   bumpSessions: () => void;
+  chatInputPrefill: string | null;
+  setChatInputPrefill: (value: string | null) => void;
+  attachBannerPrefill: { msg: string; tone: "neutral" | "success" | "error" } | null;
+  setAttachBannerPrefill: (value: { msg: string; tone: "neutral" | "success" | "error" } | null) => void;
 };
 
 const ChatContext = createContext<ChatContextValue | null>(null);
@@ -54,10 +62,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
   });
   const [model, setModel] = useState("");
-  const [chatMode, setChatMode] = useState<ChatMode>("auto");
+  const [chatMode, setChatModeState] = useState<ChatMode>("auto");
   const [planMode, setPlanModeState] = useState(false);
   const [messagesBySession, setMessagesBySession] = useState<Record<string, ChatItem[]>>({});
   const [sessionsEpoch, setSessionsEpoch] = useState(0);
+  const [chatInputPrefill, setChatInputPrefill] = useState<string | null>(null);
+  const [attachBannerPrefill, setAttachBannerPrefill] = useState<{
+    msg: string;
+    tone: "neutral" | "success" | "error";
+  } | null>(null);
 
   useEffect(() => {
     const stored = sessionId;
@@ -93,6 +106,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const stored = sessionStorage.getItem(planModeStorageKey(sessionId));
     setPlanModeState(stored === "1");
+  }, [sessionId]);
+
+  const setChatMode = useCallback(
+    (mode: ChatMode) => {
+      setChatModeState(mode);
+      sessionStorage.setItem(chatModeStorageKey(sessionId), mode);
+    },
+    [sessionId]
+  );
+
+  useEffect(() => {
+    const stored = sessionStorage.getItem(chatModeStorageKey(sessionId));
+    setChatModeState(stored === "goal" ? "goal" : "auto");
   }, [sessionId]);
 
   const setSessionId = (id: string | null) => {
@@ -172,6 +198,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         clearSessionMessages,
         sessionsEpoch,
         bumpSessions,
+        chatInputPrefill,
+        setChatInputPrefill,
+        attachBannerPrefill,
+        setAttachBannerPrefill,
       }}
     >
       {children}

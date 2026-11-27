@@ -3,23 +3,33 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useReducer,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import {
   AgentEvent,
+  ClientContextPayload,
   PausedPayload,
   cancelChat,
   getSessionDetail,
   streamChat,
   streamResume,
+  syncSession,
 } from "../api/client";
 import { mergeAgentEventIntoMessages, nextStreamItemId } from "../lib/chatActivity";
 import { maybeReloadGoal } from "../lib/chatStreamGoal";
 import { pendingToPaused, sessionDetailToChatItems } from "../lib/sessionDetail";
+import {
+  deriveStreamFlags,
+  initialStreamState,
+  streamReducer,
+} from "../lib/streamState";
 import { useChatContext } from "./ChatContext";
+import { useI18n } from "./LocaleContext";
 import { usePreview } from "./PreviewContext";
+import { useTerminal } from "./TerminalContext";
 
 type SendOptions = {
   message: string;
@@ -32,24 +42,48 @@ type SendOptions = {
   reloadGoal?: () => Promise<void>;
 };
 
+type PausedState = { sessionId: string; payload: PausedPayload };
+
 type ChatStreamContextValue = {
   busy: boolean;
   canCancel: boolean;
+  canSend: boolean;
+  stopDisabled: boolean;
   paused: PausedPayload | null;
+  pausedSessionId: string | null;
+  cancelNotice: string | null;
   sendMessage: (opts: SendOptions) => Promise<void>;
   resumeInteraction: (body: {
     approved?: boolean;
     answer?: string;
     trustTool?: boolean;
+    trustAllCommands?: boolean;
+    extraSteps?: number;
     sessionId?: string | null;
     reloadGoal?: () => Promise<void>;
   }) => Promise<void>;
   cancelActive: (sessionId?: string | null) => Promise<void>;
   clearPaused: () => void;
+  clearPausedForSession: (sessionId: string) => void;
   restorePaused: (payload: PausedPayload | null) => void;
+  dismissCancelNotice: () => void;
 };
 
 const CANCEL_WAIT_MS = 15_000;
+const DELTA_BATCH_MS = 50;
+const RECOVER_MAX_MS = 120_000;
+
+function isDeltaEvent(ev: AgentEvent): boolean {
+  return ev.type === "thought_delta" || ev.type === "tool_output";
+}
+
+function mergeEventBatch(prev: import("../lib/chatTypes").ChatItem[], events: AgentEvent[]) {
+  let next = prev;
+  for (const ev of events) {
+    next = mergeAgentEventIntoMessages(next, ev);
+  }
+  return next;
+}
 
 const ChatStreamContext = createContext<ChatStreamContextValue | null>(null);
 
@@ -60,19 +94,51 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     setMessagesForSession,
     migratePendingMessages,
     bumpSessions,
-    setPlanMode,
   } = useChatContext();
-  const { handleAgentEvent } = usePreview();
+  const { locale, t } = useI18n();
+  const { handleAgentEvent, bumpWorkspaceList } = usePreview();
+  const { appendAgentEvent: appendTerminalEvent } = useTerminal();
 
-  const [busy, setBusy] = useState(false);
-  const [remoteRunning, setRemoteRunning] = useState(false);
-  const [paused, setPaused] = useState<PausedPayload | null>(null);
+  const [streamState, dispatchStream] = useReducer(streamReducer, undefined, initialStreamState);
+  const streamFlags = deriveStreamFlags(streamState);
+  const [pausedState, setPausedState] = useState<PausedState | null>(null);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const streamingSessionIdRef = useRef<string | null>(null);
+  const sessionIdRef = useRef(sessionId);
   const streamAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollingRef = useRef(false);
   const cancelInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const pendingDeltaRef = useRef<Map<string, AgentEvent[]>>(new Map());
+  const deltaFlushTimerRef = useRef<number | null>(null);
+  const syncEventCountRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  const applyPausedForSession = useCallback(
+    (sid: string, payload: PausedPayload | null) => {
+      if (!payload) {
+        setPausedState((prev) => (prev?.sessionId === sid ? null : prev));
+        return;
+      }
+      dispatchStream({ type: "PAUSE" });
+      setPausedState({ sessionId: sid, payload });
+    },
+    []
+  );
+
+  const clearPaused = useCallback(() => setPausedState(null), []);
+
+  const clearPausedForSession = useCallback((sid: string) => {
+    setPausedState((prev) => (prev?.sessionId === sid ? null : prev));
+  }, []);
+
+  const pausedSessionId = pausedState?.sessionId ?? null;
+  const paused =
+    pausedState && pausedState.sessionId === sessionId ? pausedState.payload : null;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -82,6 +148,65 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const detachStream = useCallback(() => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+    pollingRef.current = false;
+    streamingSessionIdRef.current = null;
+    if (mountedRef.current) {
+      dispatchStream({ type: "STREAM_END" });
+      setPausedState(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    const streaming = streamingSessionIdRef.current;
+    if (!streaming || streaming === sessionId) return;
+    detachStream();
+  }, [detachStream, sessionId]);
+
+  const applySyncPending = useCallback(
+    (sid: string, reloadGoal?: () => Promise<void>) => {
+      const batch = pendingDeltaRef.current.get(sid);
+      if (!batch?.length) return;
+      pendingDeltaRef.current.set(sid, []);
+      setMessagesForSession(sid, (prev) => mergeEventBatch(prev, batch));
+      const viewing = sid === sessionIdRef.current || sid === streamingSessionIdRef.current;
+      if (!viewing) return;
+      for (const ev of batch) {
+        handleAgentEvent(ev, sid);
+        maybeReloadGoal(ev, reloadGoal);
+      }
+    },
+    [handleAgentEvent, setMessagesForSession]
+  );
+
+  const flushAllPendingDeltas = useCallback(
+    (reloadGoal?: () => Promise<void>) => {
+      if (deltaFlushTimerRef.current !== null) {
+        window.clearTimeout(deltaFlushTimerRef.current);
+        deltaFlushTimerRef.current = null;
+      }
+      for (const sid of pendingDeltaRef.current.keys()) {
+        applySyncPending(sid, reloadGoal);
+      }
+    },
+    [applySyncPending]
+  );
+
+  const scheduleDeltaFlush = useCallback(
+    (reloadGoal?: () => Promise<void>) => {
+      if (deltaFlushTimerRef.current !== null) return;
+      deltaFlushTimerRef.current = window.setTimeout(() => {
+        deltaFlushTimerRef.current = null;
+        flushAllPendingDeltas(reloadGoal);
+      }, DELTA_BATCH_MS);
+    },
+    [flushAllPendingDeltas]
+  );
+
   const appendAgentEvent = useCallback(
     (
       ev: AgentEvent,
@@ -89,34 +214,108 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       reloadGoal?: () => Promise<void>
     ) => {
       const sid = targetSessionId ?? streamingSessionIdRef.current ?? sessionId;
+      if (!sid) return;
+      appendTerminalEvent(ev);
+      syncEventCountRef.current.set(sid, (syncEventCountRef.current.get(sid) ?? 0) + 1);
+
+      if (isDeltaEvent(ev)) {
+        const queue = pendingDeltaRef.current.get(sid) ?? [];
+        queue.push(ev);
+        pendingDeltaRef.current.set(sid, queue);
+        scheduleDeltaFlush(reloadGoal);
+        return;
+      }
+
+      flushAllPendingDeltas(reloadGoal);
       setMessagesForSession(sid, (prev) => mergeAgentEventIntoMessages(prev, ev));
-      handleAgentEvent(ev);
-      if (ev.type === "plan") setPlanMode(true);
-      if (ev.type === "final") setPlanMode(false);
+      const viewing =
+        sid === sessionIdRef.current || sid === streamingSessionIdRef.current;
+      if (!viewing) return;
+      handleAgentEvent(ev, sid);
       maybeReloadGoal(ev, reloadGoal);
     },
-    [handleAgentEvent, sessionId, setMessagesForSession, setPlanMode]
+    [
+      appendTerminalEvent,
+      flushAllPendingDeltas,
+      handleAgentEvent,
+      scheduleDeltaFlush,
+      sessionId,
+      setMessagesForSession,
+    ]
+  );
+
+  const applySyncPayload = useCallback(
+    (sid: string, payload: Awaited<ReturnType<typeof syncSession>>) => {
+      syncEventCountRef.current.set(sid, payload.event_count);
+      if (payload.events.length > 0) {
+        setMessagesForSession(sid, (prev) => {
+          if (prev.length === 0) return prev;
+          return mergeEventBatch(prev, payload.events);
+        });
+        const viewing = sid === sessionIdRef.current || sid === streamingSessionIdRef.current;
+        if (viewing) {
+          for (const ev of payload.events) {
+            handleAgentEvent(ev, sid);
+          }
+        }
+      }
+      setPausedState((prev) => {
+        if (sid !== sessionIdRef.current) {
+          return prev?.sessionId === sid ? null : prev;
+        }
+        const pending = pendingToPaused(payload.pending);
+        if (pending) {
+          dispatchStream({ type: "PAUSE" });
+          return { sessionId: sid, payload: pending };
+        }
+        return null;
+      });
+      if (payload.running) {
+        dispatchStream({ type: "REMOTE_RUNNING" });
+      } else {
+        dispatchStream({ type: "REMOTE_IDLE" });
+      }
+    },
+    [handleAgentEvent, setMessagesForSession]
   );
 
   const recoverAfterDrop = useCallback(
     async (sid: string, abort?: AbortController) => {
+      flushAllPendingDeltas();
       const started = Date.now();
-      let detail = await getSessionDetail(sid);
-      while (detail.running && Date.now() - started < 120_000) {
-        if (abort?.signal.aborted || pollAbortRef.current?.signal.aborted) {
-          return detail;
+      let backoff = 2000;
+      let after = syncEventCountRef.current.get(sid) ?? 0;
+      let lastPayload: Awaited<ReturnType<typeof syncSession>> | null = null;
+
+      const initial = await getSessionDetail(sid).catch(() => null);
+      if (initial && after === 0) {
+        after = initial.meta?.event_count ?? initial.events?.length ?? 0;
+        syncEventCountRef.current.set(sid, after);
+        if (mountedRef.current) {
+          setMessagesForSession(sid, (prev) => {
+            if (prev.length > 0) return prev;
+            return sessionDetailToChatItems(initial);
+          });
         }
-        await new Promise((r) => setTimeout(r, 2000));
-        detail = await getSessionDetail(sid);
       }
-      if (!abort?.signal.aborted && !pollAbortRef.current?.signal.aborted && mountedRef.current) {
-        setMessagesForSession(sid, () => sessionDetailToChatItems(detail));
-        setPaused(pendingToPaused(detail.pending));
-        setRemoteRunning(Boolean(detail.running));
+
+      while (Date.now() - started < RECOVER_MAX_MS) {
+        if (abort?.signal.aborted || pollAbortRef.current?.signal.aborted) {
+          return lastPayload ?? initial;
+        }
+        const payload = await syncSession(sid, after);
+        lastPayload = payload;
+        after = payload.event_count;
+        if (mountedRef.current) {
+          applySyncPayload(sid, payload);
+        }
+        if (!payload.running) break;
+        await new Promise((r) => setTimeout(r, backoff));
+        backoff = Math.min(backoff * 2, 30_000);
       }
-      return detail;
+      return lastPayload ?? initial;
     },
-    [setMessagesForSession]
+    [applySyncPayload, flushAllPendingDeltas, setMessagesForSession]
   );
 
   const syncSessionAfterCancel = useCallback(
@@ -128,8 +327,22 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
         detail = await getSessionDetail(sid);
       }
       setMessagesForSession(sid, () => sessionDetailToChatItems(detail));
-      setPaused(pendingToPaused(detail.pending));
-      setRemoteRunning(Boolean(detail.running));
+      setPausedState((prev) => {
+        if (sid !== sessionIdRef.current) {
+          return prev?.sessionId === sid ? null : prev;
+        }
+        const pending = pendingToPaused(detail.pending);
+        if (pending) {
+          dispatchStream({ type: "PAUSE" });
+          return { sessionId: sid, payload: pending };
+        }
+        return null;
+      });
+      if (detail.running) {
+        dispatchStream({ type: "REMOTE_RUNNING" });
+      } else {
+        dispatchStream({ type: "REMOTE_IDLE" });
+      }
       return detail;
     },
     [setMessagesForSession]
@@ -144,8 +357,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       pollAbortRef.current = pollAbort;
       streamingSessionIdRef.current = sid;
       if (mountedRef.current) {
-        setBusy(true);
-        setRemoteRunning(true);
+        dispatchStream({ type: "REMOTE_POLL_START" });
       }
       try {
         await recoverAfterDrop(sid, pollAbort);
@@ -161,35 +373,35 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
           !cancelInFlightRef.current
         ) {
           streamingSessionIdRef.current = null;
-          setBusy(false);
-          setRemoteRunning(false);
+          dispatchStream({ type: "REMOTE_POLL_END" });
           bumpSessions();
+          bumpWorkspaceList();
         }
       }
     },
-    [bumpSessions, recoverAfterDrop]
+    [bumpSessions, bumpWorkspaceList, recoverAfterDrop]
   );
 
   useEffect(() => {
-    if (!sessionId || busy || streamAbortRef.current || pollingRef.current) return;
+    if (!sessionId || streamFlags.busy || streamAbortRef.current || pollingRef.current) return;
     let cancelled = false;
     getSessionDetail(sessionId)
       .then((detail) => {
         if (cancelled) return;
         if (detail.running) {
-          setRemoteRunning(true);
-          if (!busy && !streamAbortRef.current && !pollingRef.current) {
+          dispatchStream({ type: "REMOTE_RUNNING" });
+          if (!streamFlags.busy && !streamAbortRef.current && !pollingRef.current) {
             void pollRunningSession(sessionId);
           }
         } else {
-          setRemoteRunning(false);
+          dispatchStream({ type: "REMOTE_IDLE" });
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [sessionId, busy, pollRunningSession]);
+  }, [sessionId, streamFlags.busy, pollRunningSession]);
 
   const consumeStream = useCallback(
     async (
@@ -213,8 +425,8 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
           }
           if (frame.event === "paused") {
             if (mountedRef.current) {
-              setPaused(frame.data as PausedPayload);
-              if (streamAbortRef.current === abort) setBusy(false);
+              applyPausedForSession(sid, frame.data as PausedPayload);
+              dispatchStream({ type: "PAUSE" });
             }
             break;
           }
@@ -235,33 +447,54 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
         if (streamAbortRef.current === abort && !cancelInFlightRef.current && mountedRef.current) {
           streamAbortRef.current = null;
           streamingSessionIdRef.current = null;
-          setBusy(false);
           bumpSessions();
           void getSessionDetail(sid)
             .then((detail) => {
               if (cancelInFlightRef.current || !mountedRef.current) return;
               if (detail.running) {
-                setRemoteRunning(true);
+                dispatchStream({ type: "STREAM_END", remoteStillRunning: true });
                 void pollRunningSession(sid);
               } else {
-                setRemoteRunning(false);
+                dispatchStream({ type: "STREAM_END" });
+                bumpWorkspaceList();
               }
             })
             .catch(() => {
-              if (mountedRef.current) setRemoteRunning(false);
+              if (mountedRef.current) {
+                dispatchStream({ type: "STREAM_END" });
+                bumpWorkspaceList();
+              }
             });
         }
       }
     },
-    [appendAgentEvent, bumpSessions, migratePendingMessages, pollRunningSession, recoverAfterDrop, setSessionId]
+    [
+      appendAgentEvent,
+      applyPausedForSession,
+      bumpSessions,
+      bumpWorkspaceList,
+      migratePendingMessages,
+      pollRunningSession,
+      recoverAfterDrop,
+      setSessionId,
+    ]
   );
 
   const sendMessage = useCallback(
     async (opts: SendOptions) => {
-      if (busy) return;
       opts.onBeforeSend?.();
 
       let streamSessionId = opts.sessionId;
+      if (streamFlags.busy) {
+        streamAbortRef.current?.abort();
+        if (streamSessionId) {
+          try {
+            await cancelChat(streamSessionId);
+          } catch {
+            /* backend cancel-replace also handles in-flight runs */
+          }
+        }
+      }
       try {
         if (!streamSessionId) {
           streamSessionId = await opts.ensureSession();
@@ -271,9 +504,9 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setBusy(true);
-      setRemoteRunning(true);
-      setPaused(null);
+      dispatchStream({ type: "START" });
+      setPausedState(null);
+      setCancelNotice(null);
       streamingSessionIdRef.current = streamSessionId;
 
       setMessagesForSession(streamSessionId, (prev) => [
@@ -290,6 +523,13 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       const abort = new AbortController();
       streamAbortRef.current = abort;
 
+      let clientContext: ClientContextPayload | null | undefined;
+      try {
+        clientContext = (await window.orionDesktop?.getForegroundWindowContext?.()) ?? null;
+      } catch {
+        clientContext = null;
+      }
+
       await consumeStream(
         streamChat(
           {
@@ -299,6 +539,8 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
             prompt_profile: "default",
             goal_mode: opts.goalMode,
             plan_mode: opts.planMode,
+            client_context: clientContext ?? undefined,
+            locale,
           },
           abort.signal
         ),
@@ -309,7 +551,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       );
       void opts.reloadGoal?.();
     },
-    [appendAgentEvent, busy, consumeStream, setMessagesForSession]
+    [appendAgentEvent, consumeStream, locale, setMessagesForSession, streamFlags.busy]
   );
 
   const resumeInteraction = useCallback(
@@ -317,14 +559,15 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       approved?: boolean;
       answer?: string;
       trustTool?: boolean;
+    trustAllCommands?: boolean;
+      extraSteps?: number;
       sessionId?: string | null;
       reloadGoal?: () => Promise<void>;
     }) => {
       const sid = body.sessionId ?? streamingSessionIdRef.current ?? sessionId;
       if (!sid) return;
-      setBusy(true);
-      setRemoteRunning(true);
-      setPaused(null);
+      dispatchStream({ type: "START" });
+      setPausedState(null);
       streamingSessionIdRef.current = sid;
       streamAbortRef.current?.abort();
       const abort = new AbortController();
@@ -336,6 +579,8 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
             approved: body.approved,
             answer: body.answer,
             trust_tool: body.trustTool,
+            trust_all_commands: body.trustAllCommands,
+            extra_steps: body.extraSteps,
           },
           abort.signal
         ),
@@ -355,6 +600,7 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       if (!sid || cancelInFlightRef.current) return;
 
       cancelInFlightRef.current = true;
+      dispatchStream({ type: "CANCEL_START" });
       pollAbortRef.current?.abort();
       pollAbortRef.current = null;
       pollingRef.current = false;
@@ -374,31 +620,47 @@ export function ChatStreamProvider({ children }: { children: ReactNode }) {
       } catch {
         /* best effort */
       } finally {
-        setBusy(false);
-        setRemoteRunning(false);
+        setPausedState((prev) => (prev?.sessionId === sid ? null : prev));
+        dispatchStream({ type: "CANCEL_DONE" });
+        setCancelNotice(t("chat.cancelNotice"));
         bumpSessions();
         cancelInFlightRef.current = false;
       }
     },
-    [appendAgentEvent, bumpSessions, sessionId, syncSessionAfterCancel]
+    [appendAgentEvent, bumpSessions, sessionId, syncSessionAfterCancel, t]
   );
 
-  const clearPaused = useCallback(() => setPaused(null), []);
-  const restorePaused = useCallback((payload: PausedPayload | null) => setPaused(payload), []);
+  const dismissCancelNotice = useCallback(() => setCancelNotice(null), []);
 
-  const canCancel = busy || remoteRunning;
+  const restorePaused = useCallback((payload: PausedPayload | null) => {
+    const sid = sessionIdRef.current;
+    if (!sid || !payload) {
+      setPausedState(null);
+      return;
+    }
+    dispatchStream({ type: "PAUSE" });
+    setPausedState({ sessionId: sid, payload });
+  }, []);
+
+  const canCancel = streamFlags.canCancel;
 
   return (
     <ChatStreamContext.Provider
       value={{
-        busy,
+        busy: streamFlags.busy,
         canCancel,
+        canSend: streamFlags.canSend,
+        stopDisabled: streamFlags.stopDisabled,
         paused,
+        pausedSessionId,
+        cancelNotice,
         sendMessage,
         resumeInteraction,
         cancelActive,
         clearPaused,
+        clearPausedForSession,
         restorePaused,
+        dismissCancelNotice,
       }}
     >
       {children}

@@ -1,5 +1,6 @@
 import { FolderOpen, ExternalLink } from "lucide-react";
-import { resolveWorkspacePath } from "../api/client";
+import { openWorkspaceFile, revealWorkspaceFile } from "../lib/openWorkspaceFile";
+import { useI18n } from "../context/LocaleContext";
 
 function formatSize(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -22,14 +23,11 @@ export function BinaryFilePreview({
   previewable?: boolean;
   dataUrl?: string;
 }) {
+  const { t } = useI18n();
   const openResolved = async (action: "open" | "reveal") => {
     try {
-      const resolved = await resolveWorkspacePath(path);
-      if (action === "open" && window.orionDesktop?.openPath) {
-        await window.orionDesktop.openPath(resolved.absolute_path);
-      } else if (action === "reveal" && window.orionDesktop?.showItemInFolder) {
-        await window.orionDesktop.showItemInFolder(resolved.absolute_path);
-      }
+      if (action === "open") await openWorkspaceFile(path);
+      else await revealWorkspaceFile(path);
     } catch (e) {
       window.alert(String(e));
     }
@@ -49,13 +47,13 @@ export function BinaryFilePreview({
       <div className="text-xs text-muted mb-4">
         {mime || "binary"} · {formatSize(size)}
       </div>
-      <p className="text-sm text-muted mb-6 max-w-xs">此文件类型无法在应用内预览，可用系统默认程序打开。</p>
+      <p className="text-sm text-muted mb-6 max-w-xs">{t("preview.binaryUnsupported")}</p>
       <div className="flex flex-wrap gap-2 justify-center">
         <button type="button" className="btn-sm flex items-center gap-1" onClick={() => void openResolved("open")}>
-          <ExternalLink className="w-3.5 h-3.5" /> 用系统打开
+          <ExternalLink className="w-3.5 h-3.5" /> Open with system app
         </button>
         <button type="button" className="btn-sm flex items-center gap-1" onClick={() => void openResolved("reveal")}>
-          <FolderOpen className="w-3.5 h-3.5" /> 在文件夹中显示
+          <FolderOpen className="w-3.5 h-3.5" /> Show in folder
         </button>
       </div>
     </div>

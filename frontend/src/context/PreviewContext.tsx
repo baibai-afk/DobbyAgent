@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -24,15 +25,51 @@ export type PlanNode = {
 export type PreviewTarget =
   | { kind: "file"; path: string }
   | { kind: "url"; url: string }
+  | { kind: "browser"; sessionId: string; url?: string }
   | {
       kind: "plan";
       reasoning?: string;
       subtasks?: string[];
       planNodes?: PlanNode[];
     }
+  | { kind: "diff"; path: string; oldText: string; newText: string }
   | null;
 
+export type PreviewTab = { id: string; target: NonNullable<PreviewTarget> };
+
+/** Stable identity for a preview target — drives tab de-duplication. */
+export function previewTargetKey(target: NonNullable<PreviewTarget>): string {
+  switch (target.kind) {
+    case "file":
+      return `file:${target.path}`;
+    case "url":
+      return `url:${target.url}`;
+    case "browser":
+      return `browser:${target.sessionId}`;
+    case "diff":
+      return `diff:${target.path}`;
+    case "plan":
+      return "plan";
+  }
+}
+
 const FILE_TOOLS = new Set(["write_file", "edit_file", "read_file"]);
+const BROWSER_TOOLS = new Set([
+  "browser_navigate",
+  "browser_screenshot",
+  "browser_extract",
+  "browser_snapshot",
+  "browser_wait",
+  "browser_scroll",
+  "browser_hover",
+  "browser_click",
+  "browser_type",
+  "browser_press",
+  "browser_select",
+  "browser_evaluate",
+  "browser_fill_form",
+  "browser_close",
+]);
 
 function normalizePreviewPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -48,6 +85,10 @@ function parsePathFromResult(content: string): string | null {
 
 type PreviewContextValue = {
   target: PreviewTarget;
+  tabs: PreviewTab[];
+  activeTabId: string | null;
+  activateTab: (id: string) => void;
+  closeTab: (id: string) => void;
   fileData: FilePreviewData | null;
   loading: boolean;
   error: string;
@@ -58,24 +99,42 @@ type PreviewContextValue = {
     subtasks?: string[];
     planNodes?: PlanNode[];
   }) => void;
+  openPlanPinned: (payload: {
+    reasoning?: string;
+    subtasks?: string[];
+    planNodes?: PlanNode[];
+  }) => void;
+  openBrowser: (sessionId: string, url?: string) => void;
+  openDiff: (path: string, oldText: string, newText: string) => void;
   close: () => void;
   refresh: () => void;
   previewPinned: boolean;
   togglePreviewPinned: () => void;
-  handleAgentEvent: (ev: AgentEvent) => void;
+  handleAgentEvent: (ev: AgentEvent, sessionId?: string | null) => void;
   setPolling: (enabled: boolean) => void;
+  polling: boolean;
+  browserRefreshKey: number;
+  workspaceListRefreshKey: number;
+  bumpWorkspaceList: () => void;
 };
 
 const PreviewContext = createContext<PreviewContextValue | null>(null);
 
 export function PreviewProvider({ children }: { children: ReactNode }) {
-  const [target, setTarget] = useState<PreviewTarget>(null);
+  const [tabs, setTabs] = useState<PreviewTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const target = useMemo<PreviewTarget>(
+    () => tabs.find((tab) => tab.id === activeTabId)?.target ?? null,
+    [tabs, activeTabId]
+  );
   const [fileData, setFileData] = useState<FilePreviewData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [previewPinned, setPreviewPinned] = useState(false);
   const [polling, setPolling] = useState(false);
+  const [browserRefreshKey, setBrowserRefreshKey] = useState(0);
+  const [workspaceListRefreshKey, setWorkspaceListRefreshKey] = useState(0);
   const targetRef = useRef<PreviewTarget>(null);
   const pinnedRef = useRef(false);
 
@@ -133,33 +192,98 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
   }, [target, refreshKey, loadFile, loadUrl]);
 
   useEffect(() => {
-    if (!polling || !target || target.kind !== "file") return;
-    const intervalMs = fileData && fileData.size > 100_000 ? 5000 : 3000;
-    const id = window.setInterval(() => setRefreshKey((k) => k + 1), intervalMs);
-    return () => window.clearInterval(id);
-  }, [polling, target, fileData?.size]);
+    if (!target || target.kind !== "file") return;
+    const id = window.setTimeout(() => setRefreshKey((k) => k + 1), 30_000);
+    return () => window.clearTimeout(id);
+  }, [target?.kind === "file" ? target.path : null]);
 
-  const openFile = useCallback((path: string) => {
-    setTarget({ kind: "file", path: normalizePreviewPath(path) });
+  /** Insert or update a tab and focus it. */
+  const upsertTab = useCallback((next: NonNullable<PreviewTarget>) => {
+    const id = previewTargetKey(next);
+    setTabs((prev) => {
+      const index = prev.findIndex((tab) => tab.id === id);
+      if (index === -1) return [...prev, { id, target: next }];
+      if (prev[index].target === next) return prev;
+      const copy = [...prev];
+      copy[index] = { id, target: next };
+      return copy;
+    });
+    setActiveTabId(id);
   }, []);
 
-  const openUrl = useCallback((url: string) => {
-    setTarget({ kind: "url", url: url.trim() });
+  const activateTab = useCallback((id: string) => {
+    setActiveTabId(id);
   }, []);
 
-  const openPlan = useCallback(
-    (payload: { reasoning?: string; subtasks?: string[]; planNodes?: PlanNode[] }) => {
-      setTarget({ kind: "plan", ...payload });
-    },
-    []
-  );
-
-  const close = useCallback(() => {
-    setTarget(null);
+  const closeTab = useCallback((id: string) => {
+    setTabs((prev) => {
+      const index = prev.findIndex((tab) => tab.id === id);
+      if (index === -1) return prev;
+      const next = prev.filter((tab) => tab.id !== id);
+      setActiveTabId((current) => {
+        if (current !== id) return current;
+        if (!next.length) return null;
+        return next[Math.min(index, next.length - 1)].id;
+      });
+      return next;
+    });
     setFileData(null);
     setError("");
     setPreviewPinned(false);
   }, []);
+
+  const openFile = useCallback(
+    (path: string) => {
+      upsertTab({ kind: "file", path: normalizePreviewPath(path) });
+    },
+    [upsertTab]
+  );
+
+  const openUrl = useCallback(
+    (url: string) => {
+      upsertTab({ kind: "url", url: url.trim() });
+    },
+    [upsertTab]
+  );
+
+  const openPlan = useCallback(
+    (payload: { reasoning?: string; subtasks?: string[]; planNodes?: PlanNode[] }) => {
+      upsertTab({ kind: "plan", ...payload });
+    },
+    [upsertTab]
+  );
+
+  const openPlanPinned = useCallback(
+    (payload: { reasoning?: string; subtasks?: string[]; planNodes?: PlanNode[] }) => {
+      upsertTab({ kind: "plan", ...payload });
+      setPreviewPinned(true);
+    },
+    [upsertTab]
+  );
+
+  const openBrowser = useCallback(
+    (sessionId: string, url?: string) => {
+      upsertTab({ kind: "browser", sessionId, url: url?.trim() || undefined });
+      setBrowserRefreshKey((k) => k + 1);
+    },
+    [upsertTab]
+  );
+
+  const openDiff = useCallback(
+    (path: string, oldText: string, newText: string) => {
+      upsertTab({
+        kind: "diff",
+        path: normalizePreviewPath(path),
+        oldText,
+        newText,
+      });
+    },
+    [upsertTab]
+  );
+
+  const close = useCallback(() => {
+    if (activeTabId) closeTab(activeTabId);
+  }, [activeTabId, closeTab]);
 
   const togglePreviewPinned = useCallback(() => {
     setPreviewPinned((pinned) => !pinned);
@@ -169,17 +293,38 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const bumpWorkspaceList = useCallback(() => {
+    setWorkspaceListRefreshKey((k) => k + 1);
+  }, []);
+
   const handleAgentEvent = useCallback(
-    (ev: AgentEvent) => {
+    (ev: AgentEvent, sessionId?: string | null) => {
       const meta = ev.metadata || {};
       const pinned = pinnedRef.current;
       const current = targetRef.current;
+      const planPreviewActive = current?.kind === "plan";
+
+      if (ev.type === "final") {
+        bumpWorkspaceList();
+        return;
+      }
 
       if (ev.type === "tool_call") {
         const tool = ev.content;
         const args = (meta.arguments || {}) as Record<string, unknown>;
+        if (planPreviewActive) {
+          return;
+        }
         if (FILE_TOOLS.has(tool) && typeof args.path === "string") {
           const path = normalizePreviewPath(args.path);
+          if (tool === "edit_file") {
+            const oldString = typeof args.old_string === "string" ? args.old_string : "";
+            const newString = typeof args.new_string === "string" ? args.new_string : "";
+            if (oldString || newString) {
+              openDiff(path, oldString, newString);
+              return;
+            }
+          }
           if (pinned) {
             if (current?.kind === "file" && current.path === path) refresh();
             return;
@@ -187,24 +332,46 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           openFile(path);
           return;
         }
-        if (tool === "browser_navigate" && typeof args.url === "string") {
-          if (pinned) {
-            if (current?.kind === "url") openUrl(String(args.url));
-            return;
-          }
-          openUrl(String(args.url));
+        if (BROWSER_TOOLS.has(tool) && sessionId) {
+          const url = typeof args.url === "string" ? String(args.url) : current?.kind === "browser" ? current.url : undefined;
+          if (pinned && current?.kind !== "browser" && current?.kind !== "url") return;
+          openBrowser(sessionId, url);
         }
         return;
       }
 
       if (ev.type === "tool_result") {
         const tool = String(meta.tool || "");
+        if (planPreviewActive) {
+          return;
+        }
+        if (BROWSER_TOOLS.has(tool) && sessionId) {
+          setBrowserRefreshKey((k) => k + 1);
+          if (current?.kind !== "browser" && !pinned) {
+            openBrowser(sessionId);
+          }
+        }
+        if (FILE_TOOLS.has(tool) && meta.success !== false && tool !== "read_file") {
+          bumpWorkspaceList();
+        }
         if (!FILE_TOOLS.has(tool) || meta.success === false) return;
+        const args =
+          typeof meta.arguments === "object" && meta.arguments
+            ? (meta.arguments as Record<string, unknown>)
+            : null;
+        if (tool === "edit_file" && args) {
+          const oldString = typeof args.old_string === "string" ? args.old_string : "";
+          const newString = typeof args.new_string === "string" ? args.new_string : "";
+          const pathArg =
+            typeof args.path === "string" ? normalizePreviewPath(String(args.path)) : null;
+          if (pathArg && (oldString || newString)) {
+            openDiff(pathArg, oldString, newString);
+            return;
+          }
+        }
         const argsPath =
-          typeof meta.arguments === "object" &&
-          meta.arguments &&
-          typeof (meta.arguments as Record<string, unknown>).path === "string"
-            ? normalizePreviewPath(String((meta.arguments as Record<string, unknown>).path))
+          args && typeof args.path === "string"
+            ? normalizePreviewPath(String(args.path))
             : null;
         const parsed = parsePathFromResult(ev.content);
         const path = argsPath || (parsed ? normalizePreviewPath(parsed) : null);
@@ -222,7 +389,6 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
       }
 
       if (ev.type === "plan") {
-        if (pinned && current?.kind !== "plan") return;
         const planNodes = Array.isArray(meta.plan_nodes)
           ? (meta.plan_nodes as PlanNode[])
           : undefined;
@@ -234,11 +400,11 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           subtasks,
           planNodes,
         });
+        setPreviewPinned(true);
         return;
       }
 
       if (ev.type === "plan_progress") {
-        if (pinned && current?.kind !== "plan") return;
         const planNodes = Array.isArray(meta.plan_nodes)
           ? (meta.plan_nodes as PlanNode[])
           : undefined;
@@ -255,32 +421,40 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           subtasks,
           planNodes,
         };
-        if (current?.kind === "plan") {
-          setTarget({ kind: "plan", ...payload });
-        } else if (!pinned) {
-          openPlan(payload);
-        }
+        openPlan(payload);
+        setPreviewPinned(true);
       }
     },
-    [openFile, openUrl, openPlan, refresh]
+    [openFile, openUrl, openPlan, openBrowser, openDiff, refresh, bumpWorkspaceList]
   );
 
   return (
     <PreviewContext.Provider
       value={{
         target,
+        tabs,
+        activeTabId,
+        activateTab,
+        closeTab,
         fileData,
         loading,
         error,
         openFile,
         openUrl,
         openPlan,
+        openPlanPinned,
+        openBrowser,
+        openDiff,
         close,
         refresh,
         previewPinned,
         togglePreviewPinned,
         handleAgentEvent,
         setPolling,
+        polling,
+        browserRefreshKey,
+        workspaceListRefreshKey,
+        bumpWorkspaceList,
       }}
     >
       {children}

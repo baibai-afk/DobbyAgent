@@ -35,7 +35,7 @@ export function AttachmentChips({
             disabled={disabled}
             onClick={() => onDetach(item.path)}
             className="shrink-0 p-0.5 rounded-control hover:bg-border/40 text-muted hover:text-foreground disabled:opacity-40"
-            aria-label={`移除 ${item.original_name}`}
+            aria-label={`Remove ${item.original_name}`}
           >
             <X className="w-3 h-3" />
           </button>

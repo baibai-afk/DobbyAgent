@@ -1,23 +1,26 @@
 {
   "name": "orion-agent-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Orion Agent desktop shell (Electron + React)",
   "author": "Orion Agent",
   "main": "electron/dist/main.js",
   "scripts": {
     "dev:api": "python -m agent.desktop.serve",
-    "dev:ui": "npm run dev --prefix frontend",
-    "dev:electron": "tsc -p electron/tsconfig.json && cross-env VITE_DEV=1 SKIP_API_SPAWN=1 wait-on http-get://127.0.0.1:8770/api/health http://localhost:5173 && electron .",
+    "dev:ui": "cross-env VITE_DEV_PORT=8780 npm run dev --prefix frontend",
+    "dev:electron": "tsc -p electron/tsconfig.json && cross-env VITE_DEV=1 VITE_DEV_PORT=8780 SKIP_API_SPAWN=1 wait-on http-get://127.0.0.1:8770/api/health http://localhost:8780 && electron .",
+    "stop:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stop-dev-ports.ps1",
     "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:ui\" \"npm:dev:electron\"",
     "build:ui": "npm run build --prefix frontend",
     "build:electron": "tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/loading.html','electron/dist/loading.html')\"",
     "build": "npm run build:ui && npm run build:electron",
     "start": "electron .",
-    "predist:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-python-env.ps1",
+    "predist:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-python-env.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-orion-context.ps1 && node scripts/generate-installer-assets.mjs",
     "dist:win": "npm run build && electron-builder --win --publish never",
     "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "icons": "node scripts/generate-icons.mjs && node scripts/generate-installer-assets.mjs",
+    "installer:assets": "node scripts/generate-installer-assets.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
@@ -25,14 +28,52 @@
     "electron": "^33.2.0",
     "electron-builder": "^25.1.8",
     "typescript": "^5.6.3",
-    "wait-on": "^8.0.1"
+    "wait-on": "^8.0.1",
+    "sharp": "^0.33.5",
+    "png-to-ico": "^2.1.8"
   },
   "build": {
     "appId": "com.orion.agent.desktop",
     "productName": "Orion Agent",
-    "directories": { "output": "release" },
+    "directories": { "output": "release", "buildResources": "build" },
     "files": ["electron/dist/**", "frontend/dist/**", "package.json"],
-    "win": { "target": ["nsis"], "icon": "frontend/public/favicon.ico" },
+    "extraResources": [
+      {
+        "from": "build/python-env",
+        "to": "python-env",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "scripts",
+        "to": "scripts",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "tools/orion-context/out/orion-context.exe",
+        "to": ".",
+        "filter": ["orion-context.exe"]
+      }
+    ],
+    "win": {
+      "target": ["nsis"],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "installerLanguages": ["zh_CN", "en_US"],
+      "displayLanguageSelector": true,
+      "installerSidebar": "installerSidebar.bmp",
+      "installerHeader": "installerHeader.bmp",
+      "uninstallerSidebar": "uninstallerSidebar.bmp",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "shortcutName": "Orion Agent",
+      "runAfterFinish": true,
+      "include": "build/install-context-menu.nsh"
+    },
     "mac": { "icon": "frontend/public/icon-512.png" },
     "linux": { "icon": "frontend/public/icon-512.png" }
   }

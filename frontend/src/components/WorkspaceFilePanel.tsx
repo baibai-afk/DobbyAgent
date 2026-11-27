@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   Eye,
   EyeOff,
   Folder,
@@ -13,10 +14,15 @@ import {
 } from "lucide-react";
 import { attachToSession, listWorkspaceFiles, type WorkspaceEntry } from "../api/client";
 import { usePreview } from "../context/PreviewContext";
+import { useI18n } from "../context/LocaleContext";
+import { openWorkspaceFile } from "../lib/openWorkspaceFile";
 import { fileIconForName } from "../lib/fileIcons";
+import { PanelResizeHandle } from "./PanelResizeHandle";
+import { useHorizontalResize } from "../lib/useHorizontalResize";
 
 const STORAGE_KEY = "orion_workspace_panel";
 const HIDDEN_KEY = "orion_workspace_show_hidden";
+const WORKSPACE_COLLAPSED_WIDTH = 40;
 
 function formatSize(size?: number): string {
   if (size == null || size < 0) return "";
@@ -40,13 +46,21 @@ export function WorkspaceFilePanel({
   onSessionNeeded,
   onAttached,
 }: WorkspaceFilePanelProps) {
-  const { openFile, target } = usePreview();
+  const { openFile, target, workspaceListRefreshKey } = usePreview();
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) === "1";
     } catch {
       return false;
     }
+  });
+  const { width: panelWidth, beginResize } = useHorizontalResize({
+    defaultWidth: 224,
+    minWidth: 160,
+    maxWidth: 360,
+    storageKey: "orion_workspace_width",
+    enabled: !collapsed,
   });
   const [showHidden, setShowHidden] = useState(() => {
     try {
@@ -60,6 +74,16 @@ export function WorkspaceFilePanel({
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const currentPathRef = useRef(currentPath);
+  const showHiddenRef = useRef(showHidden);
+
+  useEffect(() => {
+    currentPathRef.current = currentPath;
+  }, [currentPath]);
+
+  useEffect(() => {
+    showHiddenRef.current = showHidden;
+  }, [showHidden]);
 
   useEffect(() => {
     try {
@@ -81,7 +105,7 @@ export function WorkspaceFilePanel({
     async (path: string, hidden = showHidden) => {
       if (!workspace) {
         setEntries([]);
-        setError("未设置工作目录");
+        setError("Workspace not set");
         return;
       }
       setLoading(true);
@@ -105,9 +129,14 @@ export function WorkspaceFilePanel({
     void reload("", showHidden);
   }, [workspace, showHidden, reload]);
 
+  useEffect(() => {
+    if (!workspace) return;
+    void reload(currentPathRef.current, showHiddenRef.current);
+  }, [workspaceListRefreshKey, workspace, reload]);
+
   const workspaceLabel = workspace
     ? workspace.replace(/\\/g, "/").split("/").filter(Boolean).pop() || workspace
-    : "工作目录";
+    : "Workspace";
 
   const parentPath = currentPath.includes("/")
     ? currentPath.replace(/\\/g, "/").split("/").slice(0, -1).join("/")
@@ -118,6 +147,15 @@ export function WorkspaceFilePanel({
     if (!q) return entries;
     return entries.filter((e) => e.name.toLowerCase().includes(q));
   }, [entries, search]);
+
+  const openInSystem = async (path: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await openWorkspaceFile(path);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
 
   const attachFile = async (path: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -133,11 +171,11 @@ export function WorkspaceFilePanel({
 
   if (collapsed) {
     return (
-      <aside className="workspace-panel w-10">
+      <aside className="workspace-panel" style={{ width: WORKSPACE_COLLAPSED_WIDTH }}>
         <button
           type="button"
           className="w-full h-full flex flex-col items-center justify-start pt-3 text-muted hover:text-foreground transition-colors"
-          title="展开工作区文件"
+          title={t("workspaceFiles.expand")}
           onClick={() => setCollapsed(false)}
         >
           <PanelLeftOpen className="w-4 h-4" />
@@ -147,11 +185,11 @@ export function WorkspaceFilePanel({
   }
 
   return (
-    <aside className="workspace-panel w-56">
+    <aside className="workspace-panel" style={{ width: panelWidth }}>
       <div className="workspace-panel-header">
         <div className="min-w-0">
-          <div className="text-xs font-medium text-foreground truncate">工作区文件</div>
-          <div className="text-[11px] text-muted truncate" title={workspace || "未设置"}>
+          <div className="text-xs font-medium text-foreground truncate">{t("workspaceFiles.title")}</div>
+          <div className="text-[11px] text-muted truncate" title={workspace || t("workspaceFiles.notSet")}>
             {workspaceLabel}
           </div>
         </div>
@@ -159,7 +197,7 @@ export function WorkspaceFilePanel({
           <button
             type="button"
             className={`icon-btn p-1.5 ${showHidden ? "text-accent" : ""}`}
-            title={showHidden ? "隐藏 dot 文件" : "显示 .agent 等隐藏文件"}
+            title={showHidden ? t("workspaceFiles.hideDotfiles") : t("workspaceFiles.showHidden")}
             onClick={() => {
               setShowHidden((v) => !v);
               void reload(currentPath, !showHidden);
@@ -170,7 +208,7 @@ export function WorkspaceFilePanel({
           <button
             type="button"
             className="icon-btn p-1.5"
-            title="刷新"
+            title={t("workspaceFiles.refresh")}
             onClick={() => void reload(currentPath)}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -178,7 +216,7 @@ export function WorkspaceFilePanel({
           <button
             type="button"
             className="icon-btn p-1.5"
-            title="收起"
+            title={t("workspaceFiles.collapse")}
             onClick={() => setCollapsed(true)}
           >
             <PanelLeftClose className="w-3.5 h-3.5" />
@@ -188,10 +226,10 @@ export function WorkspaceFilePanel({
 
       <div className="workspace-panel-toolbar">
         <div className="relative">
-          <Search className="absolute left-2 top-2 w-3 h-3 text-muted pointer-events-none" />
+          <Search className="absolute left-2 top-2 w-3.5 h-3.5 text-muted opacity-60 pointer-events-none" />
           <input
             className="workspace-search"
-            placeholder="筛选当前目录"
+            placeholder={t("workspaceFiles.filterPlaceholder")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -203,7 +241,7 @@ export function WorkspaceFilePanel({
           <button
             type="button"
             className="workspace-file-item !px-1.5 !py-1 shrink-0"
-            title="返回上级"
+            title={t("workspaceFiles.goUp")}
             onClick={() => void reload(parentPath)}
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -217,12 +255,12 @@ export function WorkspaceFilePanel({
       <div className="workspace-panel-body">
         {!workspace && (
           <p className="px-3 py-5 text-xs text-muted leading-relaxed">
-            请在输入栏或设置页选择工作目录后查看文件。
+            Please select a workspace in the input bar or Settings to browse files.
           </p>
         )}
         {error && workspace && <p className="px-3 py-2 text-xs text-red-300">{error}</p>}
         {!error && workspace && !loading && filtered.length === 0 && (
-          <p className="px-3 py-5 text-xs text-muted">此目录暂无文件</p>
+          <p className="px-3 py-5 text-xs text-muted">{t("workspaceFiles.empty")}</p>
         )}
         {filtered.map((entry) => {
           const selected =
@@ -257,20 +295,35 @@ export function WorkspaceFilePanel({
               )}
             </button>
             {entry.kind === "file" && (
-              <button
-                type="button"
-                className="shrink-0 p-1.5 mr-1 opacity-0 group-hover:opacity-100 text-muted hover:text-accent transition-opacity disabled:opacity-30"
-                title="附加到对话"
-                disabled={busy}
-                onClick={(e) => void attachFile(entry.path, e)}
-              >
-                <Paperclip className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="shrink-0 p-1.5 opacity-0 group-hover:opacity-100 text-muted hover:text-accent transition-opacity"
+                  title={t("workspaceFiles.openInApp")}
+                  onClick={(e) => void openInSystem(entry.path, e)}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className="shrink-0 p-1.5 mr-1 opacity-0 group-hover:opacity-100 text-muted hover:text-accent transition-opacity disabled:opacity-30"
+                  title={t("workspaceFiles.attach")}
+                  disabled={busy}
+                  onClick={(e) => void attachFile(entry.path, e)}
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
           );
         })}
       </div>
+      <PanelResizeHandle
+        edge="right"
+        label="Drag to resize workspace width"
+        onBeginResize={beginResize}
+      />
     </aside>
   );
 }

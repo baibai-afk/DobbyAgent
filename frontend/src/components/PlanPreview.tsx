@@ -1,9 +1,8 @@
-export type PlanNode = {
-  id: string;
-  task: string;
-  deps?: string[];
-  status?: string;
-};
+import type { PlanNode } from "../lib/planProgress";
+import { planNodeBadgeLabel } from "../lib/planProgress";
+import { useI18n } from "../context/LocaleContext";
+
+export type { PlanNode } from "../lib/planProgress";
 
 type PlanPreviewProps = {
   reasoning?: string;
@@ -16,7 +15,7 @@ function nodeStatusClass(status?: string): string {
     return "bg-accent/[0.06]";
   }
   if (status === "active") {
-    return "bg-white/[0.04] border-l-2 border-l-state-active pl-[10px]";
+    return "bg-accent/[0.08] ring-1 ring-inset ring-accent/25";
   }
   return "bg-card-elevated";
 }
@@ -31,7 +30,8 @@ function nodeBadgeClass(status?: string): string {
   return "bg-foreground-muted";
 }
 
-export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps) {
+export function PlanPreview({ subtasks, planNodes }: PlanPreviewProps) {
+  const { t } = useI18n();
   const nodes: PlanNode[] = planNodes?.length
     ? planNodes
     : (subtasks || []).map((task, i) => ({
@@ -40,38 +40,29 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
         deps: [] as string[],
         status: i === 0 ? "active" : "pending",
       }));
+  const hasDagIds = Boolean(planNodes?.length);
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-4">
-      {reasoning && (
-        <div className="rounded-card shadow-float bg-card-elevated p-3 border-0">
-          <div className="text-xs font-medium text-foreground-muted mb-1">推理</div>
-          <p className="text-sm text-foreground-muted whitespace-pre-wrap m-0">{reasoning}</p>
-        </div>
-      )}
-
       <div>
-        <div className="text-xs font-medium text-muted mb-2">步骤</div>
+        <div className="text-xs font-medium text-muted mb-2">{t("preview.steps")}</div>
         <ol className="space-y-2 m-0 p-0 list-none">
           {nodes.map((node, index) => (
             <li
               key={node.id || index}
-              className={`rounded-card shadow-float p-3 border-0 ${nodeStatusClass(node.status)}`}
+              className={`rounded-card shadow-card-inset p-3 border-0 ${nodeStatusClass(node.status)}`}
             >
               <div className="flex items-start gap-2">
                 <span
-                  className={`shrink-0 w-6 h-6 rounded-pill text-white text-xs flex items-center justify-center font-medium ${nodeBadgeClass(node.status)}`}
+                  className={`shrink-0 min-w-6 h-6 px-1 rounded-pill text-white text-[10px] flex items-center justify-center font-medium ${nodeBadgeClass(node.status)}`}
                 >
-                  {node.status === "done" ? "✓" : index + 1}
+                  {planNodeBadgeLabel(node, index, hasDagIds)}
                 </span>
                 <div className="min-w-0 flex-1">
-                  {node.id && planNodes?.length ? (
-                    <div className="text-[11px] text-muted font-mono mb-0.5">{node.id}</div>
-                  ) : null}
                   <div className="text-sm text-foreground">{node.task}</div>
                   {node.deps && node.deps.length > 0 && (
                     <div className="text-[11px] text-muted mt-1">
-                      依赖: {node.deps.join(", ")}
+                      Depends on: {node.deps.join(", ")}
                     </div>
                   )}
                   {node.status && node.status !== "pending" && (
@@ -82,7 +73,7 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
                           : "text-accent"
                       }`}
                     >
-                      {node.status === "active" ? "进行中" : node.status}
+                      {node.status === "active" ? "In progress" : node.status}
                     </div>
                   )}
                 </div>
@@ -90,9 +81,7 @@ export function PlanPreview({ reasoning, subtasks, planNodes }: PlanPreviewProps
             </li>
           ))}
         </ol>
-        {!nodes.length && (
-          <p className="text-sm text-muted">暂无计划步骤</p>
-        )}
+        {!nodes.length && <p className="text-sm text-muted">{t("preview.noSteps")}</p>}
       </div>
     </div>
   );

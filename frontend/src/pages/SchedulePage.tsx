@@ -1,18 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Clock } from "lucide-react";
 import { createSchedule, deleteSchedule, listSchedules, runSchedule } from "../api/client";
 import { EmptyState, FieldLabel, Page, StatusBanner } from "../components/ui";
+import { useI18n } from "../context/LocaleContext";
 
-const CRON_OPTIONS = [
-  { id: "daily_9am", label: "每天 9:00" },
-  { id: "daily_8am", label: "每天 8:00" },
-  { id: "morning_brief", label: "工作日 8:00" },
-  { id: "nightly_2am", label: "每天 2:00" },
-  { id: "weekly_mon_10am", label: "每周一 10:00" },
-];
+const CRON_IDS = ["daily_9am", "daily_8am", "morning_brief", "nightly_2am", "weekly_mon_10am"] as const;
 
-const CRON_LABELS: Record<string, string> = Object.fromEntries(
-  CRON_OPTIONS.map((c) => [c.id, c.label])
-);
+const CRON_PRESETS: Record<(typeof CRON_IDS)[number], string> = {
+  daily_9am: "0 9 * * *",
+  daily_8am: "0 8 * * *",
+  morning_brief: "0 8 * * 1-5",
+  nightly_2am: "0 2 * * *",
+  weekly_mon_10am: "0 10 * * 1",
+};
 
 function taskLabel(job: Record<string, unknown>): string {
   const prompt = String(job.prompt || "").trim();
@@ -21,28 +21,32 @@ function taskLabel(job: Record<string, unknown>): string {
   return prompt;
 }
 
-function timeLabel(job: Record<string, unknown>): string {
-  const cron = String(job.cron || "");
-  for (const [preset, label] of Object.entries(CRON_LABELS)) {
-    const presetCron = {
-      daily_9am: "0 9 * * *",
-      daily_8am: "0 8 * * *",
-      morning_brief: "0 8 * * 1-5",
-      nightly_2am: "0 2 * * *",
-      weekly_mon_10am: "0 10 * * 1",
-    }[preset];
-    if (presetCron === cron) return label;
-  }
-  return cron || "—";
-}
-
 export function SchedulePage() {
+  const { t } = useI18n();
   const [jobs, setJobs] = useState<Array<Record<string, unknown>>>([]);
   const [name, setName] = useState("");
-  const [cron, setCron] = useState("daily_9am");
+  const [cron, setCron] = useState<(typeof CRON_IDS)[number]>("daily_9am");
   const [prompt, setPrompt] = useState("");
   const [msg, setMsg] = useState("");
   const [msgOk, setMsgOk] = useState(true);
+
+  const cronOptions = useMemo(
+    () => CRON_IDS.map((id) => ({ id, label: t(`schedule.cron.${id}`) })),
+    [t],
+  );
+
+  const cronLabels = useMemo(
+    () => Object.fromEntries(cronOptions.map((c) => [c.id, c.label])),
+    [cronOptions],
+  );
+
+  const timeLabel = (job: Record<string, unknown>): string => {
+    const jobCron = String(job.cron || "");
+    for (const id of CRON_IDS) {
+      if (CRON_PRESETS[id] === jobCron) return cronLabels[id];
+    }
+    return jobCron || "—";
+  };
 
   const reload = () => listSchedules().then(setJobs).catch(() => setJobs([]));
   useEffect(() => {
@@ -52,7 +56,7 @@ export function SchedulePage() {
   const onCreate = async () => {
     if (!prompt.trim()) {
       setMsgOk(false);
-      setMsg("请输入任务内容");
+      setMsg(t("schedule.messages.enterTask"));
       return;
     }
     try {
@@ -63,7 +67,7 @@ export function SchedulePage() {
         enabled: true,
       });
       setMsgOk(true);
-      setMsg("已创建");
+      setMsg(t("schedule.messages.created"));
       setName("");
       setPrompt("");
       reload();
@@ -74,22 +78,22 @@ export function SchedulePage() {
   };
 
   return (
-    <Page title="调度" subtitle="按 cron 定时执行 Agent 任务，适合日报、巡检与自动化简报。">
+    <Page title={t("schedule.pageTitle")} subtitle={t("schedule.pageSubtitle")}>
       <section className="card p-4 space-y-4">
         <label className="block text-sm">
-          <FieldLabel>任务</FieldLabel>
+          <FieldLabel>{t("schedule.fields.task")}</FieldLabel>
           <textarea
             className="input min-h-[96px]"
-            placeholder="描述 Agent 要定期执行的任务，例如：检查项目 git 状态并生成简报"
+            placeholder={t("schedule.placeholders.task")}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
         </label>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="text-sm block">
-            <FieldLabel>时间</FieldLabel>
-            <select className="input" value={cron} onChange={(e) => setCron(e.target.value)}>
-              {CRON_OPTIONS.map((c) => (
+            <FieldLabel>{t("schedule.fields.schedule")}</FieldLabel>
+            <select className="input" value={cron} onChange={(e) => setCron(e.target.value as typeof cron)}>
+              {cronOptions.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.label}
                 </option>
@@ -97,17 +101,17 @@ export function SchedulePage() {
             </select>
           </label>
           <label className="text-sm block">
-            <FieldLabel>名称</FieldLabel>
+            <FieldLabel>{t("schedule.fields.name")}</FieldLabel>
             <input
               className="input"
-              placeholder="可选，留空使用任务摘要"
+              placeholder={t("schedule.placeholders.name")}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
         </div>
         <button className="btn" onClick={() => void onCreate()} disabled={!prompt.trim()}>
-          创建任务
+          {t("schedule.createTask")}
         </button>
         <StatusBanner message={msg} tone={msgOk ? "success" : "error"} />
       </section>
@@ -116,17 +120,21 @@ export function SchedulePage() {
         <table className="data-table">
           <thead>
             <tr>
-              <th>任务</th>
-              <th>时间</th>
-              <th>名称</th>
-              <th className="w-28">操作</th>
+              <th>{t("schedule.table.task")}</th>
+              <th>{t("schedule.table.schedule")}</th>
+              <th>{t("schedule.table.name")}</th>
+              <th className="w-28">{t("schedule.table.actions")}</th>
             </tr>
           </thead>
           <tbody>
             {jobs.length === 0 && (
               <tr>
                 <td colSpan={4}>
-                  <EmptyState title="暂无调度任务" description="在上方填写任务内容与执行时间后创建。" />
+                  <EmptyState
+                    icon={<Clock className="w-5 h-5" />}
+                    title={t("schedule.empty.title")}
+                    description={t("schedule.empty.description")}
+                  />
                 </td>
               </tr>
             )}
@@ -143,16 +151,16 @@ export function SchedulePage() {
                       className="btn-sm"
                       onClick={() => {
                         setMsgOk(true);
-                        void runSchedule(String(j.id)).then(() => setMsg("已运行"));
+                        void runSchedule(String(j.id)).then(() => setMsg(t("schedule.messages.runStarted")));
                       }}
                     >
-                      运行
+                      {t("common.run")}
                     </button>
                     <button
                       className="btn-danger"
                       onClick={() => void deleteSchedule(String(j.id)).then(reload)}
                     >
-                      删除
+                      {t("common.delete")}
                     </button>
                   </div>
                 </td>
