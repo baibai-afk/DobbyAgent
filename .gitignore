@@ -16,6 +16,7 @@ node_modules/
 electron/dist/
 release/
 build/python-env/
+build/lib/
 
 # Test / cache
 .pytest_cache/
@@ -27,3 +28,26 @@ hello.txt
 
 # Legacy desktop folder (remove after migrating)
 desktop/
+
+# Agent scratch output. The agent should run inside its own workspace
+# (~/OrionWorkspace), but when a task does touch this checkout these patterns
+# keep one-off scripts, dumps and HTML scrapes out of `git status`.
+/.upwork_*/
+/.upwork_*.json
+/.up_*.json
+/.idcheck.*
+/.resolved.json
+/.resolve.py
+/.verify_*.py
+/.retry_*.py
+/_tmp_*.txt
+/up_desc.json
+/upwork_20_jobs*
+/Upwork_20_*
+/UPWORK_CSV_ROOTCAUSE.md
+/deliverables/
+/build/
+/tools/*/__pycache__/
+/analysis/
+/.workbuddy/
+/dungeon_of_knowledge/

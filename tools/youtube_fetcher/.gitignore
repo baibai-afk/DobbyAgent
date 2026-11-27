@@ -1,0 +1,28 @@
+# credentials - equivalent to a password, never commit
+cookies.txt
+cookies_ok.js
+export_cookies.js
+
+# runtime output
+downloads/
+your/
+*.mp4
+demo_*.json
+demo_vid.txt
+*.log
+*.out
+channel_cache.json
+
+# vendored binaries / builds
+vlc.zip
+vlc-player/
+youtube_fetcher.egg-info/
+
+# agent scratch
+.agent/
+.workbuddy/
+
+# tooling
+__pycache__/
+*.pyc
+.pytest_cache/
