@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "task-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Task execution AI Agent with multi-LLM support"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,6 +66,10 @@ desktop = [
     "uvicorn>=0.27",
     "python-multipart>=0.0.9",
 ]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
 
 [project.scripts]
 agent = "agent.cli:app"
@@ -75,3 +79,34 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    "release",
+    "desktop",
+    "build",
+    "node_modules",
+    "frontend",
+    ".workbuddy",
+    # Unrelated scratch project that lives inside the workspace; not part of the agent.
+    "dungeon_of_knowledge",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "BLE"]
+ignore = [
+    # Line length is not enforced yet: the codebase predates the formatter and
+    # 900+ hits would drown the findings that matter. Revisit with `ruff format`.
+    "E501",
+    # Call-in-default is the documented FastAPI / typer idiom.
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests intentionally reach into internals and re-export fixtures.
+"tests/*" = ["F401"]
+# One-off maintenance scripts: broad catches keep interactive runs alive.
+"scripts/*" = ["BLE001"]
+
