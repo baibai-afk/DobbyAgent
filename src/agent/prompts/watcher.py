@@ -43,7 +43,7 @@ def _debounced_notify(
         for name in names:
             try:
                 callback(name)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - logged
                 logger.warning("Profile reload callback failed for %s: %s", name, exc)
 
 

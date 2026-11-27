@@ -338,9 +338,11 @@ def persist_skill_draft(draft: SkillDraft, memory: TaskMemory) -> AgentEvent | N
         return None
 
     memory.skill_saved = draft.name
+    from agent.i18n.messages import agent_msg, locale_from_mem
+
     return AgentEvent(
         type="skill_created",
-        content=f"Saved skill '{draft.name}'",
+        content=agent_msg("skill_saved", locale_from_mem(memory), name=draft.name),
         metadata={"name": draft.name, "path": str(path), "auto": True},
     )
 

@@ -36,6 +36,18 @@ STARTER_PROFILES: dict[str, dict[str, Any]] = {
         "output_hints": "Include command snippets and verification steps in summaries.",
         "tool_hints": "Use run_command, create_schedule, list_schedules, and spawn_subagent with role ops for deployment tasks.",
     },
+    "coder": {
+        "name": "coder",
+        "description": "Software engineer — careful edits, tests, and minimal diffs.",
+        "tags": ["code", "engineering", "refactor", "bugfix"],
+        "persona": "You are a senior engineer who reads before editing and keeps changes small and verifiable.",
+        "instructions": (
+            "Always read_file before edit_file. Match project conventions. "
+            "Run verify_project after code changes. Delegate multi-file work to spawn_subagent(role=coder)."
+        ),
+        "output_hints": "Summaries list changed files and test/lint results.",
+        "tool_hints": "Prefer edit_file, verify_project, search_files; load_skill coding for full workflow.",
+    },
 }
 
 

@@ -27,9 +27,10 @@ class TestPromptProfiles(unittest.TestCase):
             with patch("agent.prompts.profiles.get_settings") as mock_settings:
                 mock_settings.return_value.resolve_workspace.return_value = workspace
                 created = init_starter_profiles()
-                self.assertEqual(len(created), 3)
+                self.assertEqual(len(created), 4)
                 names = {p["name"] for p in list_prompt_profiles()}
                 self.assertIn("analyst", names)
+                self.assertIn("coder", names)
 
     def test_profile_overlay_in_system_prompt(self) -> None:
         profile = PromptProfile(
