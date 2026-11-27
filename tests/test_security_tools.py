@@ -97,6 +97,64 @@ class TestCommandWhitelist(unittest.TestCase):
                 arguments={"command": "echo hi"},
             )
         )
+        self.assertFalse(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "echo hi"},
+            )
+        )
+        self.assertFalse(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": 'cmd /c "echo hi"'},
+            )
+        )
+        settings.get_command_whitelist.return_value = ["echo", "dir"]
+        self.assertTrue(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "echo hi && curl http://example.com"},
+            )
+        )
+        settings.get_command_whitelist.return_value = ["echo"]
+        self.assertTrue(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "echo hi && curl http://example.com"},
+            )
+        )
+
+    @patch("agent.config.get_settings")
+    def test_whitelisted_windows_command_patterns(self, mock_settings):
+        settings = MagicMock()
+        settings.get_command_whitelist.return_value = [
+            "python",
+            "npm",
+            "echo",
+            "dir",
+            "pytest",
+        ]
+        mock_settings.return_value = settings
+
+        cases = [
+            "cd /d D:\\proj && npm test",
+            'powershell -NoProfile -ExecutionPolicy Bypass -Command "dir"',
+            r"C:\Python312\python.exe -m pytest -q",
+            "pushd src && dir",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self.assertFalse(
+                    requires_approval(
+                        "run_command",
+                        require_approval=True,
+                        arguments={"command": command},
+                    )
+                )
 
     @patch("agent.config.get_settings")
     def test_command_risk_warning_for_non_whitelist(self, mock_settings):
@@ -172,6 +230,35 @@ class TestCommandWhitelist(unittest.TestCase):
         self.assertTrue(requires_approval("run_python", require_approval=True))
 
     @patch("agent.config.get_settings")
+    def test_run_python_whitelist_auto_approves(self, mock_settings):
+        settings = MagicMock()
+        settings.get_command_whitelist.return_value = ["python"]
+        mock_settings.return_value = settings
+
+        self.assertFalse(
+            requires_approval(
+                "run_python",
+                require_approval=True,
+                arguments={"code": "print(1 + 1)"},
+            )
+        )
+        self.assertFalse(
+            requires_approval(
+                "run_python",
+                require_approval=True,
+                arguments={"path": "scripts/check.py"},
+            )
+        )
+        settings.get_command_whitelist.return_value = ["echo"]
+        self.assertTrue(
+            requires_approval(
+                "run_python",
+                require_approval=True,
+                arguments={"code": "print(1 + 1)"},
+            )
+        )
+
+    @patch("agent.config.get_settings")
     def test_session_trust_skips_repeat_approval(self, mock_settings):
         settings = MagicMock()
         settings.session_trust_approvals = True
@@ -215,6 +302,68 @@ class TestCommandWhitelist(unittest.TestCase):
                 trusted_tools=trusted,
             )
         )
+
+    @patch("agent.config.get_settings")
+    def test_trusted_run_command_all_skips_non_whitelist(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.approval_auto_allow_file_edits = True
+        settings.http_require_approval = False
+        settings.get_command_whitelist.return_value = ["echo"]
+        mock_settings.return_value = settings
+
+        trusted = {"run_command"}
+        self.assertFalse(
+            requires_approval(
+                "run_command",
+                require_approval=True,
+                arguments={"command": "curl http://example.com"},
+                trusted_tools=trusted,
+                trust_non_whitelist_commands=True,
+            )
+        )
+
+    @patch("agent.config.get_settings")
+    def test_apply_approval_trust_all_commands(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.audit_enabled = False
+        mock_settings.return_value = settings
+
+        memory = TaskMemory()
+        memory.pending = PendingInteraction(
+            kind="approval",
+            tool_call={"id": "1", "name": "run_command", "arguments": {"command": "curl x"}},
+            step=1,
+        )
+        apply_approval(memory, True, trust_session=True, trust_all_commands=True)
+        self.assertTrue(memory.trust_non_whitelist_commands)
+
+    def test_apply_approval_trust_all_without_trust_session(self) -> None:
+        memory = TaskMemory()
+        memory.pending = PendingInteraction(
+            kind="approval",
+            tool_call={"id": "1", "name": "run_command", "arguments": {"command": "curl x"}},
+            step=1,
+        )
+        apply_approval(memory, True, trust_all_commands=True)
+        self.assertTrue(memory.trust_non_whitelist_commands)
+
+    @patch("agent.config.get_settings")
+    def test_trust_all_skips_every_tool(self, mock_settings):
+        settings = MagicMock()
+        settings.session_trust_approvals = True
+        settings.approval_auto_allow_file_edits = False
+        settings.http_require_approval = True
+        settings.get_command_whitelist.return_value = ["echo"]
+        mock_settings.return_value = settings
+
+        kwargs = dict(require_approval=True, trust_non_whitelist_commands=True)
+        self.assertFalse(requires_approval("run_command", arguments={"command": "curl x"}, **kwargs))
+        self.assertFalse(requires_approval("run_python", arguments={"code": "import os"}, **kwargs))
+        self.assertFalse(requires_approval("write_file", arguments={"path": "a.txt"}, **kwargs))
+        self.assertFalse(requires_approval("browser_click", arguments={}, **kwargs))
+        self.assertFalse(requires_approval("mcp_test_tool", arguments={}, **kwargs))
 
 
 class TestApprovalFlow(unittest.TestCase):

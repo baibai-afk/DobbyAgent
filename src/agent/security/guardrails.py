@@ -68,7 +68,7 @@ def _check_llm(text: str, *, kind: str) -> GuardrailResult:
         if safe:
             return GuardrailResult(allowed=True, reason="", layer="llm")
         return GuardrailResult(allowed=False, reason=reason or "LLM guardrail flagged content", layer="llm")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - surfaced to caller
         return GuardrailResult(allowed=True, reason=str(exc), layer="llm")
 
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import subprocess
-from pathlib import Path
 
 from agent.config import get_settings
 from agent.tools.base import ToolResult
