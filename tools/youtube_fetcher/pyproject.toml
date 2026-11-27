@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "youtube-fetcher"
+version = "0.1.0"
+description = "Headless YouTube search + MP4 download service (no browser) over HTTP"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "yt-dlp>=2026.10.26",
+    # Solver scripts for YouTube's n-sig challenge. Without them (plus a JS
+    # runtime such as node) yt-dlp gets no format URLs back at all.
+    "yt-dlp-ejs>=0.8",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "imageio-ffmpeg>=0.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+youtube-fetcher = "youtube_fetcher.api:main"
+ytf = "youtube_fetcher.api:main"
+
+[tool.setuptools.packages.find]
+include = ["youtube_fetcher*"]
+
+[tool.setuptools.package-data]
+youtube_fetcher = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

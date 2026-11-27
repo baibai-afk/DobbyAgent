@@ -1,0 +1,14 @@
+# 手动黑名单:一行一个,# 开头是注释
+# 用途:补「B 站已有号但自动识别没抓到」的漏网(改过名的、官方号中文名对不上的)
+#
+# 两种写法:
+#   League of Legends     频道名里「包含」这串就跳过(不区分大小写)
+#   =Riot Games           频道名「完全等于」才跳过(适合容易误伤的高频词)
+#
+# 下面几条是官方号:B 站都有对应官方号(英雄联盟/CS/我的世界),搬了也没意义
+League of Legends
+Riot Games
+Counter-Strike
+=VALORANT
+=Minecraft
+=Roblox

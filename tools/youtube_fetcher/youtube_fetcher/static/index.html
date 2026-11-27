@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Fetcher</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d212b; --line:#2a2f3c;
+    --text:#e6e9f0; --muted:#8b93a5; --acc:#4f8cff; --ok:#3fb96f; --err:#e5484d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.6 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  .wrap{max-width:960px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:20px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:14px;margin:0 0 12px;color:var(--acc)}
+  label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}
+  input{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:6px;
+        color:var(--text);padding:8px 10px;font-size:14px}
+  input:focus{outline:none;border-color:var(--acc)}
+  .row{display:flex;gap:10px;align-items:flex-end}
+  .row>div{flex:1}
+  button{background:var(--acc);border:none;border-radius:6px;color:#fff;padding:8px 14px;
+         font-size:13px;cursor:pointer;white-space:nowrap}
+  button:hover{filter:brightness(1.1)}
+  button.ghost{background:var(--panel2);border:1px solid var(--line);color:var(--text)}
+  button.danger{background:transparent;border:1px solid var(--err);color:var(--err)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{color:var(--muted);text-align:left;font-weight:500;padding:6px 8px;border-bottom:1px solid var(--line)}
+  td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  td a{color:var(--acc);text-decoration:none}
+  .badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px}
+  .badge.ok{background:rgba(63,185,111,.15);color:var(--ok)}
+  .badge.bad{background:rgba(229,72,77,.15);color:var(--err)}
+  .badge.warn{background:rgba(240,180,41,.15);color:#f0b429}
+  #log{font:12px/1.7 Consolas,monospace;color:var(--muted);max-height:200px;overflow:auto;white-space:pre-wrap}
+  .muted{color:var(--muted)}
+  .flex{display:flex;gap:8px;align-items:center}
+  .grow{flex:1}
+  .prow{margin:10px 0}
+  .prow .ptop{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:4px}
+  .pbar{height:8px;background:var(--panel2);border-radius:99px;overflow:hidden}
+  .pfill{height:100%;background:var(--acc);width:0%;transition:width .4s;border-radius:99px}
+  .pfill.done{background:var(--ok)}
+  .pfill.error{background:var(--err)}
+  .pfill.indet{width:100% !important;background:repeating-linear-gradient(90deg,var(--acc) 0 12px,var(--panel2) 12px 24px);animation:slide 1s linear infinite}
+  .pctl{display:flex;gap:6px;margin-top:7px}
+  .pctl button{padding:2px 10px;font-size:11px}
+  @keyframes slide{from{transform:translateX(-24px)}to{transform:translateX(0)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>YouTube Fetcher <span id="health" class="badge warn">checking…</span></h1>
+  <div class="sub">Headless search + MP4 download service (yt-dlp) · all requests go to this service's own API</div>
+
+  <div class="card">
+    <h2>Connection</h2>
+    <div class="row">
+      <div>
+        <label>API token (leave empty if YTF_API_TOKEN is unset)</label>
+        <input id="token" type="password" placeholder="Bearer token">
+      </div>
+      <button class="ghost" onclick="checkHealth()">Re-check</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Search</h2>
+    <div class="row">
+      <div class="grow">
+        <label>Search term</label>
+        <input id="q" placeholder="e.g. kubernetes tutorial">
+      </div>
+      <div style="max-width:140px">
+        <label>Target length (seconds, optional)</label>
+        <input id="len" type="number" min="1" placeholder="±10%">
+      </div>
+      <div style="max-width:100px">
+        <label>Results</label>
+        <input id="limit" type="number" value="5" min="1" max="50">
+      </div>
+      <button onclick="doSearch()">Search</button>
+    </div>
+    <div id="searchBox" style="display:none;margin-top:12px">
+      <table>
+        <thead><tr><th style="width:30px"></th><th style="width:160px">Cover</th><th>Title</th>
+                   <th style="width:80px">Length</th>
+                   <th style="width:120px">Channel</th><th style="width:80px"></th></tr></thead>
+        <tbody id="results"></tbody>
+      </table>
+      <div class="flex" style="margin-top:10px">
+        <button onclick="downloadSelected()">Download selected</button>
+        <span class="muted">Downloads are queued server-side — no need to click repeatedly</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Active downloads</h2>
+    <div id="prog"><div class="muted">No downloads running</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Downloaded files <button class="ghost" style="float:right" onclick="loadFiles()">Refresh</button></h2>
+    <table>
+      <thead><tr><th>video_id</th><th style="width:110px">Size</th><th style="width:170px">Modified (UTC)</th>
+                 <th style="width:150px"></th></tr></thead>
+      <tbody id="files"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Log</h2>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = (msg, cls) => {
+  const el = $("log");
+  el.innerHTML += `<div${cls ? ` style="color:var(--${cls})"` : ""}>[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+  el.scrollTop = el.scrollHeight;
+};
+const headers = () => {
+  const t = $("token").value.trim();
+  return t ? { "Authorization": "Bearer " + t } : {};
+};
+async function api(path, opts = {}, timeoutMs = 8000) {
+  // Abort requests that hang (e.g. a system proxy swallowing localhost) so the
+  // UI degrades to a visible error instead of spinning forever.
+  // timeoutMs=0 means no timeout - used for long-running download endpoints.
+  let r;
+  if (timeoutMs > 0) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      r = await fetch(path, { headers: headers(), signal: ctrl.signal, ...opts });
+    } catch (e) {
+      clearTimeout(timer);
+      if (e.name === "AbortError")
+        throw new Error(`request timed out after ${timeoutMs / 1000}s`);
+      throw e;
+    }
+    clearTimeout(timer);
+  } else {
+    r = await fetch(path, { headers: headers(), ...opts });
+  }
+  let body = null;
+  try { body = await r.json(); } catch { /* file responses */ }
+  if (!r.ok) {
+    const d = body && body.detail;
+    const msg = typeof d === "object" && d ? `${d.error} (retryable=${d.retryable})` : (d || r.status);
+    throw new Error(msg);
+  }
+  return body;
+}
+const fmtDur = s => s == null ? "—" :
+  `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;
+const fmtSize = b => b >= 1<<30 ? (b/(1<<30)).toFixed(2)+" GB"
+                  : b >= 1<<20 ? (b/(1<<20)).toFixed(1)+" MB"
+                  : (b/1024).toFixed(0)+" KB";
+const fmtSpeed = bps => bps ? fmtSize(bps)+"/s" : "—";
+const fmtEta = s => s == null ? "—" : `${Math.floor(s/60)}:${String(s%60).padStart(2,"0")}`;
+
+// ---- progress bars ----------------------------------------------------
+const bars = new Map();          // vid -> {root, fill, label, buttons, shown, timer}
+const TITLES = new Map();        // vid -> title, cached from the last search
+
+function addBar(vid, title) {
+  if (bars.has(vid)) return;
+  $("prog").querySelector(".muted")?.remove();
+  const root = document.createElement("div");
+  root.className = "prow";
+  root.innerHTML = `
+    <div class="ptop"><span>${title || vid}</span><span class="plabel">starting…</span></div>
+    <div class="pbar"><div class="pfill indet"></div></div>
+    <div class="pctl">
+      <button class="ghost" data-act="pause">Pause</button>
+      <button class="ghost" data-act="resume">Resume</button>
+      <button class="danger" data-act="cancel">Cancel</button>
+    </div>`;
+  $("prog").appendChild(root);
+  const b = {
+    root,
+    fill: root.querySelector(".pfill"),
+    label: root.querySelector(".plabel"),
+    pause: root.querySelector('[data-act="pause"]'),
+    resume: root.querySelector('[data-act="resume"]'),
+    cancel: root.querySelector('[data-act="cancel"]'),
+    shown: 0,
+    timer: null,
+  };
+  bars.set(vid, b);
+  // Listeners instead of inline onclick: an inline handler with template
+  // strings once broke the whole <script> and the UI never left "checking".
+  b.pause.addEventListener("click", () => control(vid, "pause"));
+  b.resume.addEventListener("click", () => control(vid, "resume"));
+  b.cancel.addEventListener("click", () => control(vid, "cancel"));
+  setControls(vid, "running");
+  pollProgress(vid);
+}
+
+// Which of the three buttons make sense for the current status.
+function setControls(vid, state) {
+  const b = bars.get(vid);
+  if (!b) return;
+  const active = state === "queued" || state === "running" || state === "preparing";
+  b.pause.style.display = active ? "" : "none";
+  b.resume.style.display = state === "paused" ? "" : "none";
+  b.cancel.style.display = (state === "done" || state === "error" || state === "cancelled") ? "none" : "";
+  b.pause.disabled = state === "pausing" || state === "cancelling";
+  b.cancel.disabled = state === "cancelling";
+}
+
+function setBar(vid, fillCls, text) {
+  const b = bars.get(vid);
+  if (!b) return;
+  b.fill.className = "pfill " + fillCls;
+  b.label.textContent = text;
+}
+// Width only ever grows: a merged download fetches video then audio, and any
+// hiccup in the numbers must not look like the transfer is rewinding.
+function setWidth(vid, pct) {
+  const b = bars.get(vid);
+  if (!b || pct == null) return;
+  const shown = Math.max(b.shown || 0, Math.min(100, pct));
+  b.shown = shown;
+  b.fill.classList.remove("indet");
+  b.fill.style.width = shown + "%";
+}
+function dropBar(vid, ms) {
+  setTimeout(() => {
+    const b = bars.get(vid);
+    if (!b) return;
+    if (b.timer) clearInterval(b.timer);
+    b.root.remove();
+    bars.delete(vid);
+    if (!bars.size) $("prog").innerHTML = `<div class="muted">No downloads running</div>`;
+  }, ms);
+}
+function stopPolling(vid) {
+  const b = bars.get(vid);
+  if (b && b.timer) { clearInterval(b.timer); b.timer = null; }
+}
+
+function pollProgress(vid) {
+  stopPolling(vid);                 // one timer per row, even after a resume
+  const b = bars.get(vid);
+  if (!b) return;
+  b.timer = setInterval(async () => {
+    try {
+      const p = await api(`/v1/progress/${vid}`);
+      if (p.status === "done") {
+        stopPolling(vid);
+        setWidth(vid, 100);
+        setBar(vid, "done", `done · ${fmtSize(p.downloaded_bytes)}`);
+        setControls(vid, "done");
+        dropBar(vid, 4000);
+        loadFiles();
+      } else if (p.status === "error") {
+        stopPolling(vid);
+        setBar(vid, "error", "failed: " + (p.error || "unknown"));
+        setControls(vid, "error");
+        dropBar(vid, 8000);
+      } else if (p.status === "cancelled") {
+        stopPolling(vid);
+        setBar(vid, "error", "cancelled");
+        setControls(vid, "cancelled");
+        dropBar(vid, 4000);
+      } else if (p.status === "paused") {
+        stopPolling(vid);
+        setWidth(vid, p.percent);
+        setBar(vid, "", `paused${p.percent != null ? " · " + p.percent + "%" : ""}`
+                      + ` · ${fmtSize(p.downloaded_bytes)} kept`);
+        setControls(vid, "paused");
+      } else if (p.status === "pausing" || p.status === "cancelling") {
+        setBar(vid, "indet", p.status + "…");
+        setControls(vid, p.status);
+      } else if (p.status === "queued" || p.status === "preparing" || p.status === "finished") {
+        setBar(vid, "indet", p.status === "queued" ? "queued…"
+                      : p.status === "preparing" ? "preparing…" : "merging into mp4…");
+      } else {
+        const part = p.files_total > 1 ? ` · part ${Math.min(p.files_done + 1, p.files_total)}/${p.files_total}` : "";
+        const pct = p.percent != null ? p.percent + "%" : "?";
+        setBar(vid, "", `${pct} · ${fmtSize(p.downloaded_bytes)} / ${p.total_bytes ? fmtSize(p.total_bytes) : "?"}`
+                      + ` · ${fmtSpeed(p.speed)} · ETA ${fmtEta(p.eta)}${part}`);
+        setWidth(vid, p.percent);
+        setControls(vid, "running");
+      }
+    } catch { /* 404 = yt-dlp hasn't started emitting yet; keep polling */ }
+  }, 800);
+}
+
+async function control(vid, act) {
+  const b = bars.get(vid);
+  if (!b) return;
+  b[act].disabled = true;
+  try {
+    const r = await api(`/v1/download/${vid}/${act}`,
+                        { method: "POST", headers: headers() }, 20000);
+    log(`${act} ${vid}: ${r.status} - ${r.message}`);
+    if (act === "resume") {
+      setControls(vid, "queued");
+      b.label.textContent = "resuming…";
+      pollProgress(vid);           // the job runs server-side; keep watching it
+    } else if (act === "cancel") {
+      stopPolling(vid);
+      setBar(vid, "error", "cancelled");
+      setControls(vid, "cancelled");
+      dropBar(vid, 3000);
+    }
+    // pause: the next progress poll flips the row to "paused" by itself
+  } catch (e) {
+    b[act].disabled = false;
+    log(`${act} ${vid} failed: ${e.message}`, "err");
+    b.label.textContent = `${act} failed: ${e.message}`;
+  }
+}
+
+async function checkHealth() {
+  $("health").textContent = "checking…"; $("health").className = "badge warn";
+  try {
+    const h = await api("/healthz");
+    const ok = h.status === "ok";
+    $("health").textContent = ok ? "healthy" : "degraded: " + (h.ffmpeg ? "download dir not writable" : "ffmpeg missing");
+    $("health").className = "badge " + (ok ? "ok" : "bad");
+    log(`healthz: status=${h.status} yt-dlp=${h.yt_dlp_version} ffmpeg=${h.ffmpeg_version||"missing"}`);
+    loadFiles();
+  } catch (e) {
+    $("health").textContent = "unreachable"; $("health").className = "badge bad";
+    log("healthz failed: " + e.message, "err");
+  }
+}
+
+async function doSearch() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const payload = { query: q, limit: +$("limit").value || 5 };
+  const len = $("len").value;
+  if (len) payload.length_s = +len;
+  $("results").innerHTML = `<tr><td colspan="6" class="muted">Searching…</td></tr>`;
+  $("searchBox").style.display = "block";
+  try {
+    const body = await api("/v1/search", { method:"POST", headers:{...headers(),"content-type":"application/json"}, body: JSON.stringify(payload) }, 120000);
+    body.results.forEach(r => TITLES.set(r.video_id, r.title || r.video_id));
+    $("results").innerHTML = body.results.map(r => `
+      <tr>
+        <td><input type="checkbox" class="pick" value="${r.video_id}"></td>
+        <td><a href="${r.url}" target="_blank" rel="noopener">
+              <img src="${r.thumbnail || ""}" loading="lazy" alt=""
+                   style="width:150px;border-radius:6px;display:block;background:var(--panel2)"
+                   onerror="this.style.visibility='hidden'">
+            </a></td>
+        <td><a href="${r.url}" target="_blank" rel="noopener">${r.title || r.video_id}</a>
+            <div class="muted" style="font-size:11px">${r.video_id} ·
+                 <a href="${r.url}" target="_blank" rel="noopener">open ↗</a> ·
+                 <a href="#" onclick="navigator.clipboard.writeText('${r.url}');return false;">copy link</a></div></td>
+        <td>${fmtDur(r.duration_s)}</td>
+        <td>${r.channel || "—"}</td>
+        <td><button onclick="downloadOne('${r.video_id}')">Download</button></td>
+      </tr>`).join("") || `<tr><td colspan="6" class="muted">No matches (try relaxing the length filter)</td></tr>`;
+    log(`search "${q}": ${body.count} result(s)`);
+  } catch (e) {
+    $("results").innerHTML = `<tr><td colspan="6" style="color:var(--err)">${e.message}</td></tr>`;
+    log("search failed: " + e.message, "err");
+  }
+}
+
+async function downloadOne(vid, title) {
+  addBar(vid, title || TITLES.get(vid));
+  log(`downloading ${vid} … (may take a while)`);
+  try {
+    const r = await api("/v1/download", { method:"POST", headers:{...headers(),"content-type":"application/json"}, body: JSON.stringify({video_id: vid}) }, 0);
+    if (r.status === "paused") {
+      log(`paused ${vid} with ${r.partial_bytes ? fmtSize(r.partial_bytes) : "0 B"} kept - Resume continues from there`);
+      return;
+    }
+    if (r.status === "cancelled") {
+      log(`cancelled ${vid}`, "err");
+      return;
+    }
+    log(`done ${vid}: ${r.filename} ${fmtSize(r.size_bytes)} (${r.elapsed_s}s)`, "ok");
+  } catch (e) {
+    log(`download ${vid} failed: ${e.message}`, "err");
+    setBar(vid, "error", "failed: " + e.message);
+    dropBar(vid, 8000);
+  }
+}
+
+async function downloadSelected() {
+  const ids = [...document.querySelectorAll(".pick:checked")].map(c => c.value);
+  if (!ids.length) return alert("Select at least one video first");
+  ids.forEach(id => addBar(id, id));
+  log(`batch download of ${ids.length} video(s)…`);
+  try {
+    const r = await api("/v1/download/batch", { method:"POST", headers:{...headers(),"content-type":"application/json"}, body: JSON.stringify({video_ids: ids}) }, 0);
+    r.results.forEach(i => log(i.ok ? `done ${i.video_id}: ${i.filename}` : `failed ${i.video_id}: ${i.error}`, i.ok ? "ok" : "err"));
+    loadFiles();
+  } catch (e) { log("batch download failed: " + e.message, "err"); }
+}
+
+async function loadFiles() {
+  try {
+    const r = await api("/v1/files");
+    $("files").innerHTML = r.files.map(f => `
+      <tr>
+        <td>${f.video_id}</td>
+        <td>${fmtSize(f.size_bytes)}</td>
+        <td class="muted">${f.modified.replace("T"," ").slice(0,19)}</td>
+        <td class="flex">
+          <a href="/v1/files/${f.video_id}" target="_blank" rel="noopener"><button class="ghost">Fetch</button></a>
+          <button class="danger" onclick="delFile('${f.video_id}')">Delete</button>
+        </td>
+      </tr>`).join("") || `<tr><td colspan="4" class="muted">No files yet</td></tr>`;
+  } catch (e) {
+    $("files").innerHTML = `<tr><td colspan="4" style="color:var(--err)">${e.message}</td></tr>`;
+  }
+}
+
+async function delFile(vid) {
+  if (!confirm("Delete " + vid + ".mp4?")) return;
+  try { await api("/v1/files/" + vid, { method:"DELETE" }); log(`deleted ${vid}`, "ok"); loadFiles(); }
+  catch (e) { log("delete failed: " + e.message, "err"); }
+}
+
+checkHealth();
+</script>
+</body>
+</html>
