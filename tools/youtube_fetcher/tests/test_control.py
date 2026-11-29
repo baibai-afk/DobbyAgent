@@ -292,7 +292,7 @@ def test_a_new_attempt_does_not_inherit_the_old_status(svc, monkeypatch):
     """A stale "cancelled" would stop the UI's poller before the new run starts."""
     seen: dict = {}
 
-    def fake_locked(vid, target, run):
+    def fake_locked(vid, target, run, url=None):
         seen["status"] = (svc.get_progress(vid) or {}).get("status")
         raise FetchError("stop here")
 

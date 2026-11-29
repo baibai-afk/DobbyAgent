@@ -42,7 +42,7 @@ from .service import (
     InterruptedResult,
     YouTubeService,
     ffmpeg_health,
-    normalize_video_id,
+    resolve_target,
 )
 from .settings import Settings, get_settings
 
@@ -249,10 +249,14 @@ def download_batch(
 ) -> BatchResponse:
     """Download up to 25 videos concurrently; per-item failures are isolated."""
     try:
-        ids = [normalize_video_id(v) for v in body.video_ids]
-    except ValueError as exc:
+        # Validate up front so one bad id fails the request with a 422 instead
+        # of an opaque per-item error. The raw input is passed through -
+        # download() resolves it, so any supported site works.
+        for value in body.video_ids:
+            resolve_target(value)
+    except (FetchError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    raw = service.download_many(ids)
+    raw = service.download_many(list(body.video_ids))
 
     items: list[BatchItem] = []
     for item in raw:

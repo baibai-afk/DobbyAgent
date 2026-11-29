@@ -30,6 +30,12 @@ log = logging.getLogger(__name__)
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
+#: Anything yt-dlp can fetch is an http(s) URL; a bare id is YouTube-only.
+_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+#: Characters that are safe in a filesystem name on every platform we ship to.
+_UNSAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
 #: Scratch directory prefix for an in-flight download. It is kept when the
 #: caller pauses, so a resume continues from the bytes already fetched.
 _SCRATCH_PREFIX = ".ytf-part-"
@@ -137,6 +143,97 @@ def normalize_video_id(value: str) -> str:
         if match:
             return match.group(1)
     raise FetchError(f"'{value}' is not a YouTube video id or URL")
+
+
+@dataclass(frozen=True)
+class Target:
+    """One video to fetch, on any site yt-dlp supports.
+
+    ``key`` is the storage key: the stem of the output file, the dict key for
+    progress and pause/cancel state, and the id used by ``/v1/files``. A
+    YouTube target's key is bare 11-char id, matching the files written before
+    multi-site support landed, so existing downloads stay addressable.
+    """
+
+    key: str
+    url: str
+    site: str
+
+    @property
+    def is_youtube(self) -> bool:
+        return self.site == "youtube"
+
+
+def _slug(value: str) -> str:
+    """Filesystem-safe, lowercase, collision-resistant-enough key component."""
+    return _UNSAFE_SLUG_RE.sub("-", value).strip("-.").lower()
+
+
+def resolve_target(value: str) -> Target:
+    """Turn user input into a fetchable :class:`Target`.
+
+    Accepts a YouTube id/URL (all the forms :func:`normalize_video_id` knows)
+    or, for every other supported site, a full http(s) URL. YouTube keeps its
+    historical bare key; other sites get ``<site>-<id>`` so a Tubi episode and
+    a Bilibili video can never overwrite each other in the downloads folder.
+    """
+    raw = value.strip()
+    if not raw:
+        raise FetchError("video id or URL must not be empty")
+
+    # A bare id or a youtube.com/youtu.be URL is YouTube - preserve the old
+    # key so already-downloaded files keep resolving.
+    if _VIDEO_ID_RE.match(raw) or not _URL_RE.match(raw):
+        vid = normalize_video_id(raw)
+        return Target(key=vid, url=f"https://www.youtube.com/watch?v={vid}",
+                      site="youtube")
+
+    # Any other URL: let yt-dlp decide whether it supports the site. Network
+    # is avoided here on purpose - resolution must stay cheap and offline.
+    site = _site_from_url(raw)
+    if site == "youtube":
+        return Target(key=normalize_video_id(raw), url=raw, site="youtube")
+    return Target(key=f"{site}-{_site_key(raw)}", url=raw, site=site)
+
+
+def _site_from_url(url: str) -> str:
+    """Best-effort host -> site name without touching the network."""
+    host = re.sub(r"^https?://", "", url, flags=re.IGNORECASE).split("/")[0]
+    host = host.split(":")[0].lower()
+    for prefix in ("www.", "m.", "mobile."):
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+    mapping = (
+        ("youtube.com", "youtube"), ("youtu.be", "youtube"),
+        ("tubitv.com", "tubi"),
+        ("bilibili.com", "bilibili"), ("b23.tv", "bilibili"),
+        ("vimeo.com", "vimeo"), ("dailymotion.com", "dailymotion"),
+        ("nicovideo.jp", "niconico"), ("youku.com", "youku"),
+        ("iqiyi.com", "iqiyi"), ("tiktok.com", "tiktok"),
+        ("douyin.com", "douyin"), ("twitter.com", "twitter"), ("x.com", "twitter"),
+    )
+    for suffix, name in mapping:
+        if host == suffix or host.endswith("." + suffix):
+            return name
+    # Unmapped site: use the registrable-ish label so the key still says where
+    # the file came from.
+    parts = [p for p in host.split(".") if p]
+    return _slug(parts[-2]) if len(parts) >= 2 else (_slug(host) or "video")
+
+
+def _site_key(url: str) -> str:
+    """Stable per-video key component taken from the URL itself."""
+    path = re.sub(r"^https?://[^/]+", "", url, flags=re.IGNORECASE)
+    path = path.split("?")[0].split("#")[0].strip("/")
+    # Bilibili ids (BV1xx..., av123, ep456) are the meaningful part.
+    match = re.search(r"(BV[0-9A-Za-z]{10}|av\d+|ep\d+|ss\d+)", path)
+    if match:
+        return match.group(1)
+    segments = [s for s in path.split("/") if s]
+    if not segments:
+        return _slug(url)[-40:] or "video"
+    return _slug(segments[-1])[:60] or "video"
+
 
 def _parse_upload_date(raw: str | None) -> str | None:
     if not raw:
@@ -338,7 +435,10 @@ class YouTubeService:
     # -- progress ----------------------------------------------------------
     def get_progress(self, video_id: str) -> dict | None:
         """Latest progress snapshot for a download, or None if not running."""
-        vid = normalize_video_id(video_id)
+        return self._snapshot(resolve_target(video_id).key)
+
+    def _snapshot(self, vid: str) -> dict | None:
+        """Snapshot by resolved key - internal callers must not re-resolve."""
         with self._progress_lock:
             snap = self._progress.get(vid)
             return dict(snap) if snap else None
@@ -479,8 +579,8 @@ class YouTubeService:
         Bytes already fetched stay on disk, so :meth:`resume` continues instead
         of starting over.
         """
-        vid = normalize_video_id(video_id)
-        status = (self.get_progress(vid) or {}).get("status")
+        vid = resolve_target(video_id).key
+        status = (self._snapshot(vid) or {}).get("status")
         if status == "paused":
             return {"video_id": vid, "status": "paused",
                     "message": "already paused - POST .../resume to continue"}
@@ -493,7 +593,7 @@ class YouTubeService:
             self._controls[vid] = (run, "pause")
         # It might have finished between the two reads above. A flag nobody
         # will ever poll would leave the UI stuck on "pausing", so take it back.
-        if (self.get_progress(vid) or {}).get("status") in _TERMINAL_STATES:
+        if (self._snapshot(vid) or {}).get("status") in _TERMINAL_STATES:
             self._drop_control(vid, run)
             raise FetchError(f"{vid} finished before the pause arrived")
         self._set_progress(vid, status="pausing")
@@ -502,8 +602,8 @@ class YouTubeService:
 
     def resume(self, video_id: str) -> dict:
         """Restart a paused download in the pool, reusing its partial file."""
-        vid = normalize_video_id(video_id)
-        status = (self.get_progress(vid) or {}).get("status")
+        vid = resolve_target(video_id).key
+        status = (self._snapshot(vid) or {}).get("status")
         if status != "paused":
             raise FetchError(f"{vid} is not paused (status: {status or 'idle'})")
         if self._current_run(vid) is not None:
@@ -522,8 +622,8 @@ class YouTubeService:
 
     def cancel(self, video_id: str) -> dict:
         """Stop a download (paused or running) and throw its partial data away."""
-        vid = normalize_video_id(video_id)
-        status = (self.get_progress(vid) or {}).get("status")
+        vid = resolve_target(video_id).key
+        status = (self._snapshot(vid) or {}).get("status")
         if status == "cancelled":
             return {"video_id": vid, "status": "cancelled",
                     "message": "already cancelled"}
@@ -596,7 +696,7 @@ class YouTubeService:
     def _finish_interrupted(self, vid: str, kind: str, run: str,
                             scratch: Path | None = None) -> InterruptedResult:
         self._drop_control(vid, run)
-        snap = self.get_progress(vid) or {}
+        snap = self._snapshot(vid) or {}
         if kind == "cancel":
             if scratch is not None:
                 self._remove_dir(scratch)
@@ -631,25 +731,26 @@ class YouTubeService:
         A pause or cancel returns an :class:`InterruptedResult` instead of
         raising: it is not a failure.
         """
-        vid = normalize_video_id(video_id)
+        resolved = resolve_target(video_id)
+        vid = resolved.key
         target = self.settings.download_dir
         target.mkdir(parents=True, exist_ok=True)
         run = self._begin_run(vid)
         # A new attempt must not inherit the last one's status: a stale
         # "cancelled" or "done" makes the UI stop polling before the download
         # even starts. Leave a running attempt's own status alone.
-        if (self.get_progress(vid) or {}).get("status") in (
+        if (self._snapshot(vid) or {}).get("status") in (
                 None, "done", "error", "cancelled", "paused"):
             self._set_progress(vid, status="queued", downloaded_bytes=0,
                                total_bytes=None, percent=None, speed=None, eta=None)
         try:
             with self._vid_lock(vid):
-                return self._download_locked(vid, target, run)
+                return self._download_locked(vid, target, run, resolved.url)
         finally:
             self._end_run(vid, run)
 
-    def _download_locked(self, vid: str, target: Path,
-                         run: str) -> DownloadResult | InterruptedResult:
+    def _download_locked(self, vid: str, target: Path, run: str,
+                         url: str | None = None) -> DownloadResult | InterruptedResult:
         start = time.monotonic()
 
         # A pause/cancel may have landed while this job sat in the queue.
@@ -677,6 +778,11 @@ class YouTubeService:
 
         opts = options.download_options(self.settings, scratch)
 
+        # Callers that already resolved a target pass its URL; the default keeps
+        # direct `(vid, dir, run)` calls (and old tests) on YouTube.
+        if url is None:
+            url = f"https://www.youtube.com/watch?v={vid}"
+
         # Enforce YTF_DOWNLOAD_TIMEOUT: yt-dlp has no total-timeout option, so
         # abort via a progress hook (fires on every chunk/fragment). The
         # interrupt hook sits in front of the recorder so a paused download
@@ -687,8 +793,6 @@ class YouTubeService:
             self._interrupt_hook(vid, run),
             self._progress_hook(vid),
         ]
-
-        url = f"https://www.youtube.com/watch?v={vid}"
 
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -792,18 +896,28 @@ class YouTubeService:
         return self._pool.submit(self.download, video_id).result()
 
     def download_many(self, video_ids: list[str]) -> list[dict]:
-        """Download several videos concurrently, isolating per-item failures."""
+        """Download several videos concurrently, isolating per-item failures.
+
+        Each item is raw user input (id or URL) and is resolved by
+        :meth:`download`, so mixed sites in one batch are fine.
+        """
         futures = [(vid, self._pool.submit(self.download, vid)) for vid in video_ids]
         out: list[dict] = []
         for vid, future in futures:
+            # Failures must report the same key the success path uses, or the
+            # caller cannot look up progress / files for the item that failed.
+            try:
+                key = resolve_target(vid).key
+            except (FetchError, ValueError):
+                key = vid
             try:
                 result = future.result()
             except FetchError as exc:
-                out.append({"ok": False, "video_id": vid, "error": str(exc),
+                out.append({"ok": False, "video_id": key, "error": str(exc),
                             "retryable": exc.retryable})
                 continue
             if isinstance(result, InterruptedResult):
-                out.append({"ok": False, "video_id": vid,
+                out.append({"ok": False, "video_id": key,
                             "error": f"download {result.status}",
                             "retryable": True, "status": result.status})
             else:
@@ -812,7 +926,7 @@ class YouTubeService:
 
     # -- files -------------------------------------------------------------
     def get_file(self, video_id: str) -> Path:
-        vid = normalize_video_id(video_id)
+        vid = resolve_target(video_id).key
         path = self.settings.download_dir / f"{vid}.mp4"
         if not path.is_file():
             raise FetchError(f"{vid} has not been downloaded")
