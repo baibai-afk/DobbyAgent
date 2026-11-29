@@ -146,6 +146,54 @@ def test_download_uses_the_key_as_output_stem(settings, monkeypatch):
         assert "bilibili-BV1GJ411x7h7" in str(captured["outtmpl"])
 
 
+def test_get_file_accepts_the_key_it_returned(settings):
+    """A stored file's key must be usable to fetch/delete it again.
+
+    ``bilibili-BV1GJ411x7h7`` is not a YouTube id nor a URL, so resolving it
+    raised "not a YouTube video id or URL" and the delete button never worked
+    for any non-YouTube video.
+    """
+    settings.ensure_dirs()
+    vid = "bilibili-BV1GJ411x7h7"
+    path = settings.download_dir / f"{vid}.mp4"
+    path.write_bytes(b"x" * 32)
+    svc = service.YouTubeService(settings)
+
+    assert svc.get_file(vid) == path
+    # The original URL keeps working and lands on the same file.
+    assert svc.get_file("https://www.bilibili.com/video/BV1GJ411x7h7/") == path
+
+
+def test_delete_removes_a_non_youtube_file(settings, monkeypatch):
+    monkeypatch.setenv("YTF_ALLOW_DELETE", "1")
+    settings = get_settings(refresh=True)
+    settings.ensure_dirs()
+    path = settings.download_dir / "bilibili-BV1GJ411x7h7.mp4"
+    path.write_bytes(b"x")
+    svc = service.YouTubeService(settings)
+
+    assert svc.delete("bilibili-BV1GJ411x7h7") is True
+    assert not path.exists()
+
+
+def test_delete_endpoint_accepts_a_site_key(settings, monkeypatch):
+    monkeypatch.setenv("YTF_ALLOW_DELETE", "1")
+    settings = get_settings(refresh=True)
+    settings.ensure_dirs()
+    path = settings.download_dir / "bilibili-BV1GJ411x7h7.mp4"
+    path.write_bytes(b"x")
+    closed = object()
+    app.dependency_overrides[get_service] = lambda: service.YouTubeService(settings)
+    try:
+        with TestClient(app) as c:
+            r = c.delete("/v1/files/bilibili-BV1GJ411x7h7")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"deleted": "bilibili-BV1GJ411x7h7"}
+        assert not path.exists()
+    finally:
+        app.dependency_overrides.clear()
+
+
 # -- HTTP surface ----------------------------------------------------------
 
 class _RecordingService:

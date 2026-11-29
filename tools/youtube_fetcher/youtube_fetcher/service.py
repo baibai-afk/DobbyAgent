@@ -926,6 +926,17 @@ class YouTubeService:
 
     # -- files -------------------------------------------------------------
     def get_file(self, video_id: str) -> Path:
+        """Locate the stored MP4 for an id, URL, or the file's own key.
+
+        The key produced by ``resolve_target`` (e.g. ``bilibili-BV1GJ411x7h7``)
+        is not parseable back into a target - it is neither a YouTube id nor a
+        URL - so delete/list clients handing that key back used to fail with
+        "not a YouTube video id or URL" even though the file was right there.
+        Accept the key directly when such a file exists.
+        """
+        existing = self.settings.download_dir / f"{_slug(video_id)}.mp4"
+        if existing.is_file():
+            return existing
         vid = resolve_target(video_id).key
         path = self.settings.download_dir / f"{vid}.mp4"
         if not path.is_file():
