@@ -121,8 +121,16 @@ _STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 @app.get("/", include_in_schema=False, response_class=FileResponse)
 def index() -> FileResponse:
     """Serve the bundled single-page UI. The pod itself stays headless —
-    the browser runs on the user's machine, not in the container."""
-    return FileResponse(_STATIC_INDEX, media_type="text/html")
+    the browser runs on the user's machine, not in the container.
+
+    ``no-cache`` on purpose: FileResponse adds ETag/Last-Modified, and without
+    an explicit Cache-Control the browser applies heuristic caching and keeps
+    showing an old UI after the file changes (looked like "the new feature is
+    missing" every time we shipped a change). Revalidation still makes the
+    repeat load a cheap 304.
+    """
+    return FileResponse(_STATIC_INDEX, media_type="text/html",
+                        headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 def _to_download_response(settings: Settings, payload: dict) -> DownloadResponse:

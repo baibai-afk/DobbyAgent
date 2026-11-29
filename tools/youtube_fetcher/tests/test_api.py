@@ -369,6 +369,13 @@ def test_index_page_has_paste_url_entry(client):
     assert "bilibili.com/video/BV" in html
 
 
+def test_index_page_is_not_heuristically_cached(client):
+    """Browsers were serving a stale UI after every deploy because the response
+    carried ETag/Last-Modified but no Cache-Control. Keep no-cache on it."""
+    r = client.get("/")
+    assert "no-cache" in r.headers.get("cache-control", "").lower()
+
+
 def test_settings_reject_bad_int(monkeypatch):
     monkeypatch.setenv("YTF_RETRIES", "many")
     with pytest.raises(ValueError):
