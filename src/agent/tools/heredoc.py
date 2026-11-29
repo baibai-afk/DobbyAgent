@@ -27,8 +27,8 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 
-# <<EOF  <<'EOF'  <<-'EOF'  — a word delimiter, not the here-string "<<<".
-_HEREDOC_RE = re.compile(r"<<(-?)(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# <<EOF  <<'EOF'  <<-'EOF'  << EOF  — a word delimiter, not the here-string "<<<".
+_HEREDOC_RE = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2(?![A-Za-z0-9_])")
 # <<<"word" / <<<'word' / <<<word
 _HERE_STRING_RE = re.compile(r'<<<\s*(?:"([^"]*)"|\'([^\']*)\'|(\S+))')
 
@@ -62,39 +62,58 @@ def plan_heredoc_rewrite(command: str) -> RewritePlan | None:
 
         plan = RewritePlan(command="")
         rewritten = head
-        consumed = 0  # how many of ``rest`` are heredoc bodies already claimed
 
-        for match in _HEREDOC_RE.finditer(head):
-            dash, _quote, delimiter = match.group(1), match.group(2), match.group(3)
-            body: list[str] = []
-            while consumed < len(rest):
-                line = rest[consumed]
-                consumed += 1
-                probe = line.lstrip("\t") if dash else line
-                if probe.strip() == delimiter:
-                    break
-                # POSIX `<<-`: leading tabs are stripped from every body line.
-                body.append(probe if dash else line)
-            else:
-                return None  # unterminated heredoc: let the shell report it
-            plan.temp_files.append(_write_body(body))
-            rewritten = (
-                rewritten[: match.start()]
-                + f'< "{plan.temp_files[-1]}"'
-                + rewritten[match.end():]
-            )
+        try:
+            # Here-strings first: `cat <<< "hello"` — otherwise a space-less
+            # `<<<word` would be misparsed as a heredoc (`<<` + `word`).
+            rewritten = _HERE_STRING_RE.sub(_replace_here_string(plan), rewritten)
 
-        # Here-strings: `cat <<< "hello"` — write the word to a file, redirect.
-        def _replace_here_string(m: re.Match[str]) -> str:
-            word = next(g for g in m.groups() if g is not None)
-            plan.temp_files.append(_write_body([word]))
-            return f'< "{plan.temp_files[-1]}"'
+            # Collect every heredoc body left-to-right (bodies appear in
+            # delimiter order), writing temp files only once all bodies parsed.
+            matches = list(_HEREDOC_RE.finditer(rewritten))
+            bodies: list[list[str]] = []
+            consumed = 0  # how many of ``rest`` are heredoc bodies already claimed
+            for match in matches:
+                dash = match.group(1)
+                delimiter = match.group(3)
+                body: list[str] = []
+                while consumed < len(rest):
+                    line = rest[consumed]
+                    consumed += 1
+                    # POSIX: the terminator line must be exactly the delimiter
+                    # (<<- additionally allows leading tabs) — a line like
+                    # " EOF " or "EOF extra" is body content, not the end.
+                    probe = line.rstrip("\r\n")
+                    if dash:
+                        probe = probe.lstrip("\t")
+                    if probe == delimiter:
+                        break
+                    # POSIX `<<-`: leading tabs are stripped from every body line.
+                    body.append(probe if dash else line.rstrip("\r\n"))
+                else:
+                    raise _Unterminated()  # let the shell report it
+                bodies.append(body)
 
-        rewritten = _HERE_STRING_RE.sub(_replace_here_string, rewritten)
+            if consumed < len(rest):
+                # Trailing lines no heredoc claimed — malformed; do not guess.
+                raise _Unterminated()
 
-        if consumed < len(rest):
-            # Trailing lines no heredoc claimed — malformed; do not guess.
-            return None
+            # Write temp files left-to-right so heredoc_tmps[i] corresponds to
+            # matches[i] (plan.temp_files may already hold here-string files),
+            # then splice replacements right-to-left: offsets come from the
+            # same string being edited, so later (leftmost) edits never
+            # disturb already-replaced (rightmost) regions.
+            heredoc_tmps = [_write_body(body) for body in bodies]
+            plan.temp_files.extend(heredoc_tmps)
+            for match, tmp in zip(reversed(matches), reversed(heredoc_tmps), strict=True):
+                rewritten = (
+                    rewritten[: match.start()]
+                    + f'< "{tmp}"'
+                    + rewritten[match.end():]
+                )
+        except BaseException:
+            cleanup(plan)
+            raise
 
         if not plan.temp_files:
             return None
@@ -102,6 +121,19 @@ def plan_heredoc_rewrite(command: str) -> RewritePlan | None:
         return plan
     except Exception:  # noqa: BLE001 - rewriting is best-effort only
         return None
+
+
+class _Unterminated(Exception):
+    """Internal: a heredoc without a delimiter line, or trailing garbage."""
+
+
+def _replace_here_string(plan: RewritePlan):
+    def _sub(m: re.Match[str]) -> str:
+        word = next(g for g in m.groups() if g is not None)
+        plan.temp_files.append(_write_body([word]))
+        return f'< "{plan.temp_files[-1]}"'
+
+    return _sub
 
 
 def _write_body(lines: list[str]) -> str:

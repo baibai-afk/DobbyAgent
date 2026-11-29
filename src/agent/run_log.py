@@ -27,6 +27,9 @@ MIRRORED_TYPES = frozenset(
     {"usage", "tool_call", "tool_result", "final", "error", "interrupted", "status"}
 )
 _CONTENT_TRUNCATE = 400
+# A single mirrored line beyond this size (fat tool_call args, huge tool
+# results smuggled through metadata) is reduced to a stub with key names.
+_LINE_MAX = 8192
 
 
 def logs_dir(workspace: Path | None = None) -> Path:
@@ -69,6 +72,12 @@ def record_event(session_id: str, event: Any, workspace: Path | None = None) -> 
             "metadata": metadata,
         }
         line = json.dumps(payload, ensure_ascii=False, default=str)
+        if len(line.encode("utf-8", errors="replace")) > _LINE_MAX:
+            payload["metadata"] = {
+                "truncated": True,
+                "keys": sorted(metadata)[:20],
+            }
+            line = json.dumps(payload, ensure_ascii=False, default=str)
         with (directory / f"{session_id}.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
     except Exception:  # noqa: BLE001 - logging must never break the caller

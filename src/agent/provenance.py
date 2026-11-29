@@ -246,7 +246,9 @@ def audit_deliverables(
         report.field_missing += len(missing_cells)
         for cell in missing_cells:
             if len(report.field_samples) < MAX_SAMPLES and cell not in report.field_samples:
-                report.field_samples.append(cell[:80])
+                # Flatten newlines: samples are quoted verbatim into the caveat
+                # block, so a cell must not be able to forge caveat lines.
+                report.field_samples.append(cell[:80].replace("\r", " ").replace("\n", " "))
     return report
 
 

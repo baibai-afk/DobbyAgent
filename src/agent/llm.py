@@ -261,12 +261,15 @@ class LLMClient:
             "messages": prepared_messages,
             "num_retries": 0,
             "stream": True,
+            # Streaming responses carry no usage unless asked; without this the
+            # UI token counter stays at zero for the whole session. Providers
+            # that don't know the parameter drop it via drop_params.
+            "stream_options": {"include_usage": True},
+            "drop_params": True,
         }
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
-        if "deepseek" in self.model.lower():
-            kwargs["drop_params"] = True
         kwargs.update(litellm_extras_for_model(self.model))
 
         deadline = first_byte_deadline(settings)
@@ -277,6 +280,7 @@ class LLMClient:
         content_parts: list[str] = []
         tool_acc: dict[int, dict[str, Any]] = {}
         last_chunk: Any = None
+        usage_seen: Any = None
         response: Any = None
         attempt = 0
 
@@ -317,6 +321,13 @@ class LLMClient:
                         _close_llm_stream(response)
                         return
                     last_chunk = chunk
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage is not None and int(
+                        getattr(chunk_usage, "total_tokens", 0) or 0
+                    ) + int(getattr(chunk_usage, "prompt_tokens", 0) or 0) > 0:
+                        # Providers either report cumulative usage per chunk or
+                        # once on the final chunk — keep the last non-empty one.
+                        usage_seen = chunk_usage
                     if not chunk.choices:
                         continue
                     delta = chunk.choices[0].delta
@@ -387,7 +398,7 @@ class LLMClient:
             return
 
         message = _build_streamed_message(content_parts, tool_acc)
-        usage = _extract_usage(last_chunk) if last_chunk is not None else {}
+        usage = _extract_usage(usage_seen if usage_seen is not None else last_chunk)
         cost = _extract_cost(last_chunk) if last_chunk is not None else 0.0
         yield StreamChunk(
             done=True,
@@ -580,6 +591,9 @@ def _build_streamed_message(
 
 def _extract_usage(response: Any) -> dict[str, int]:
     usage = getattr(response, "usage", None)
+    if usage is None and getattr(response, "prompt_tokens", None) is not None:
+        # A bare Usage object (e.g. from a streaming chunk), not a response.
+        usage = response
     if usage is None:
         return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     prompt = int(getattr(usage, "prompt_tokens", 0) or 0)

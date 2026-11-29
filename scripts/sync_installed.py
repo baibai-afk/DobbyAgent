@@ -74,19 +74,26 @@ def backup(resources: Path) -> Path:
     return target
 
 
+def _resolve_exe(name: str) -> str:
+    """Resolve npm/npx to their full path — Windows needs npm.cmd, not npm."""
+    resolved = shutil.which(name)
+    if not resolved:
+        fail(f"{name} not found on PATH")
+    return resolved
+
+
 def sync_backend(site_packages_agent: Path) -> None:
     source = PROJECT / "src" / "agent"
-    for item in source.rglob("*"):
-        if item.is_dir():
-            if item.name == "__pycache__":
-                shutil.rmtree(item, ignore_errors=True)
-            continue
-        if item.suffix == ".pyc":
-            continue
-        relative = item.relative_to(source)
-        destination = site_packages_agent / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(item, destination)
+    # Replace the tree wholesale: a plain overwrite would leave modules that
+    # were deleted in dev (renames happen often) running in the install.
+    if site_packages_agent.exists():
+        shutil.rmtree(site_packages_agent)
+    site_packages_agent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        source,
+        site_packages_agent,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
     ok = compileall.compile_dir(str(site_packages_agent), quiet=2, force=True)
     if not ok:
         fail("compileall reported syntax errors — the installed copy is broken")
@@ -94,7 +101,7 @@ def sync_backend(site_packages_agent: Path) -> None:
 
 
 def sync_frontend() -> None:
-    subprocess.run(["npm", "run", "build"], cwd=PROJECT, check=True)
+    subprocess.run([_resolve_exe("npm"), "run", "build"], cwd=PROJECT, check=True)
     print("[sync] frontend built")
 
 
@@ -103,7 +110,7 @@ def repack_asar(resources: Path) -> None:
     app_dir = work / "app"
     work.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        ["npx", "asar", "extract", str(resources / "app.asar"), str(app_dir)],
+        [_resolve_exe("npx"), "asar", "extract", str(resources / "app.asar"), str(app_dir)],
         cwd=PROJECT,
         check=True,
     )
@@ -115,12 +122,12 @@ def repack_asar(resources: Path) -> None:
         shutil.rmtree(app_dir / "frontend" / "dist")
     shutil.copytree(PROJECT / "frontend" / "dist", app_dir / "frontend" / "dist")
     packed = work / "packed.asar"
-    subprocess.run(["npx", "asar", "pack", str(app_dir), str(packed)], cwd=PROJECT, check=True)
+    subprocess.run([_resolve_exe("npx"), "asar", "pack", str(app_dir), str(packed)], cwd=PROJECT, check=True)
 
     # The flattening trap: verify the electron layer survived before replacing.
     verify_dir = work / "verify"
     subprocess.run(
-        ["npx", "asar", "extract", str(packed), str(verify_dir)], cwd=PROJECT, check=True
+        [_resolve_exe("npx"), "asar", "extract", str(packed), str(verify_dir)], cwd=PROJECT, check=True
     )
     main_js = verify_dir / "electron" / "dist" / "main.js"
     if not main_js.is_file():
@@ -156,11 +163,14 @@ def rollback(backup_dir: Path) -> None:
     assert_not_running()
     if not (backup_dir / "app.asar").is_file():
         fail(f"backup dir {backup_dir} has no app.asar")
-    shutil.copy2(backup_dir / "app.asar", resources / "app.asar")
+    agent_src = backup_dir / "agent-src"
+    if not agent_src.is_dir():
+        fail(f"backup dir {backup_dir} has no agent-src — refusing to wipe the install")
     target = resources / "python-env" / "Lib" / "site-packages" / "agent"
+    shutil.copy2(backup_dir / "app.asar", resources / "app.asar")
     if target.exists():
         shutil.rmtree(target)
-    shutil.copytree(backup_dir / "agent-src", target)
+    shutil.copytree(agent_src, target)
     compileall.compile_dir(str(target), quiet=2, force=True)
     print(f"[sync] rolled back to {backup_dir}")
 

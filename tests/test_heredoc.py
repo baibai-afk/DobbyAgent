@@ -52,6 +52,38 @@ def test_multiple_heredocs() -> None:
     assert len(plan.temp_files) == 2
     assert open(plan.temp_files[0], encoding="utf-8").read() == "one\n"
     assert open(plan.temp_files[1], encoding="utf-8").read() == "two\n"
+    # Regression: both delimiters must be replaced with intact redirects —
+    # a splice that reuses stale offsets used to corrupt the command.
+    assert plan.command.count("<<") == 0
+    assert plan.command.count('< "') == 2
+    cleanup(plan)
+
+
+def test_multiple_heredocs_paths_are_wellformed() -> None:
+    # Regression for the offset-misalignment bug: each redirect must be a
+    # single complete quoted path (the corrupted output used to interleave
+    # two temp paths inside one quoted segment and leave "<<B" behind).
+    command = "diff a b <<A <<B\nalpha\nA\nbeta\nB"
+    plan = plan_heredoc_rewrite(command)
+    assert plan is not None
+    import re
+
+    redirects = re.findall(r'< "[^"]+"', plan.command)
+    assert len(redirects) == 2
+    assert all(len(p) > 10 for p in redirects)
+    assert plan.command.count("<<") == 0
+    cleanup(plan)
+
+
+def test_heredoc_and_here_string_mix() -> None:
+    plan = plan_heredoc_rewrite('cat <<A <<< "hello"\nbody\nA')
+    assert plan is not None
+    assert plan.command.count("<<<") == 0
+    assert plan.command.count('< "') == 2
+    # Here-string is processed first, so its file lands in temp_files[0];
+    # the heredoc body follows.
+    assert open(plan.temp_files[0], encoding="utf-8").read() == "hello\n"
+    assert open(plan.temp_files[1], encoding="utf-8").read() == "body\n"
     cleanup(plan)
 
 

@@ -34,6 +34,17 @@ def _validate_command(command: str, *, locale: str = "en") -> ToolResult | None:
     return ToolResult(success=False, output=block_message(risk, locale))
 
 
+def _kill_and_wait(proc: Any, out_thread: Any, err_thread: Any) -> None:
+    """Kill the process and reap threads; a hung wait must not mask the result."""
+    try:
+        proc.kill()
+        proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001 - best effort: the process may already be gone
+        logger.debug("kill/wait failed", exc_info=True)
+    out_thread.join(timeout=1)
+    err_thread.join(timeout=1)
+
+
 def _emit_output(memory: Any, text: str) -> None:
     if not text or memory is None:
         return
@@ -129,16 +140,10 @@ class RunCommandTool(Tool):
             deadline = time.monotonic() + effective_timeout
             while proc.poll() is None:
                 if is_cancelled(memory):
-                    proc.kill()
-                    proc.wait(timeout=5)
-                    out_thread.join(timeout=1)
-                    err_thread.join(timeout=1)
+                    _kill_and_wait(proc, out_thread, err_thread)
                     return ToolResult(success=False, output="Cancelled")
                 if time.monotonic() >= deadline:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                    out_thread.join(timeout=1)
-                    err_thread.join(timeout=1)
+                    _kill_and_wait(proc, out_thread, err_thread)
                     return ToolResult(
                         success=False,
                         output=f"Command timed out after {effective_timeout}s",

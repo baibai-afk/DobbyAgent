@@ -234,6 +234,12 @@ class TaskMemory:
         with self._lock:
             self.events.extend(events)
             self._compact_events_locked()
+        # Mirror the batch too (e.g. sub-agent buffers), same filtering rules.
+        if self.session_id and not getattr(self, "_run_log_muted", False):
+            from agent.run_log import record_event as _log_event
+
+            for event in events:
+                _log_event(self.session_id, event)
 
     def trust_tool(self, tool_name: str) -> None:
         if not tool_name:
