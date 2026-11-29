@@ -281,9 +281,13 @@ def get_progress(video_id: str, service: Service, _: Guard) -> dict:
     """Live progress snapshot for a download (bytes, percent, speed, eta).
 
     404 means nothing is (or was recently) running for this id. Poll it while
-    a POST /v1/download is in flight.
+    a POST /v1/download is in flight. Input that is not a video id or URL is a
+    client error (422), not a 500 - the UI polls with whatever key it queued.
     """
-    snap = service.get_progress(video_id)
+    try:
+        snap = service.get_progress(video_id)
+    except (FetchError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if snap is None:
         raise HTTPException(404, f"no download in progress for {video_id}")
     total, done = snap.get("total_bytes"), snap.get("downloaded_bytes") or 0

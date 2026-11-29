@@ -336,10 +336,37 @@ def test_progress_endpoint(client):
     assert client.get("/v1/progress/zzz99999999").status_code == 404
 
 
+def test_progress_rejects_unparseable_id(settings):
+    """Garbage in the path is a client error, not a 500 (seen in the wild:
+    a slug that is neither a video id nor a URL blew up inside resolve_target).
+
+    Uses the real service - the FakeService never resolves ids at all, so it
+    would happily return 404 for input that would 500 in production.
+    """
+    real = service.YouTubeService(settings)
+    app.dependency_overrides[get_service] = lambda: real
+    try:
+        with TestClient(app) as c:
+            for bad in ("bilibili%20test", "notaurl", "BV1GJ411x7h7"):
+                r = c.get(f"/v1/progress/{bad}")
+                assert r.status_code == 422, bad
+                assert "not a YouTube video id or URL" in r.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_index_page_served(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "YouTube Fetcher" in r.text
+
+
+def test_index_page_has_paste_url_entry(client):
+    """Non-YouTube sites are only reachable by pasting a link - keep the box."""
+    html = client.get("/").text
+    assert 'id="urls"' in html
+    assert "downloadUrls()" in html
+    assert "bilibili.com/video/BV" in html
 
 
 def test_settings_reject_bad_int(monkeypatch):

@@ -100,6 +100,22 @@
   </div>
 
   <div class="card">
+    <h2>Download by link <span class="muted" style="font-weight:400;font-size:12px">Bilibili · Tubi · Vimeo · and any other site yt-dlp supports</span></h2>
+    <div class="row">
+      <div class="grow">
+        <label>Video URL (one per line for a batch)</label>
+        <textarea id="urls" rows="3" placeholder="https://www.bilibili.com/video/BV1GJ411x7h7/&#10;https://tubitv.com/tv-shows/330866/"
+          style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:6px;color:var(--text);padding:8px 10px;font:inherit;resize:vertical"></textarea>
+      </div>
+      <button onclick="downloadUrls()">Download</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:8px">
+      Bilibili search is not available — paste a video link instead. Tubi is US-only, so it needs
+      <code>YTF_PROXY</code> pointing at a US exit.
+    </div>
+  </div>
+
+  <div class="card">
     <h2>Active downloads</h2>
     <div id="prog"><div class="muted">No downloads running</div></div>
   </div>
@@ -369,6 +385,13 @@ async function doSearch() {
     $("results").innerHTML = `<tr><td colspan="6" style="color:var(--err)">${e.message}</td></tr>`;
     log("search failed: " + e.message, "err");
   }
+}
+
+async function downloadUrls() {
+  const urls = $("urls").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!urls.length) return alert("Paste at least one video URL first");
+  for (const url of urls) downloadOne(url);
+  $("urls").value = "";
 }
 
 async function downloadOne(vid, title) {
