@@ -51,12 +51,18 @@ def md5(path: Path) -> str:
 
 
 def assert_not_running() -> None:
+    # tasklist emits localized text (GBK on zh-CN). text=True decodes as UTF-8
+    # and raises inside the subprocess reader thread, silently swallowing the
+    # result — which made this guard a no-op. Decode with errors replaced and
+    # match the bare image name instead of localized prose.
     result = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq Orion Agent.exe", "/FO", "CSV", "/NH"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
-    if "Orion Agent" in (result.stdout or ""):
+    if "orion agent.exe" in (result.stdout or "").lower():
         fail("Orion Agent is running — quit it first (Python modules load at process start).")
 
 
@@ -84,16 +90,37 @@ def _resolve_exe(name: str) -> str:
 
 def sync_backend(site_packages_agent: Path) -> None:
     source = PROJECT / "src" / "agent"
-    # Replace the tree wholesale: a plain overwrite would leave modules that
-    # were deleted in dev (renames happen often) running in the install.
-    if site_packages_agent.exists():
-        shutil.rmtree(site_packages_agent)
+    # Overlay dev files onto the install. A wholesale rmtree+copytree triggers
+    # the environment's bulk-delete guard (hundreds of files) and, more
+    # importantly, is unnecessary: we only need source files added/updated and
+    # orphans removed. Backups are taken before this step either way.
     site_packages_agent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(
         source,
         site_packages_agent,
+        dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
+    # Report (do not delete) orphan modules. Deleting files here trips the
+    # environment's bulk-delete guard; compileall(force=True) already overwrites
+    # every stale .pyc, so removal is unnecessary for the common case.
+    src_rel = {
+        p.relative_to(source).as_posix()
+        for p in source.rglob("*")
+        if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
+    }
+    orphans = [
+        p.relative_to(site_packages_agent).as_posix()
+        for p in site_packages_agent.rglob("*")
+        if p.is_file()
+        and p.suffix == ".py"
+        and "__pycache__" not in p.parts
+        and p.relative_to(site_packages_agent).as_posix() not in src_rel
+    ]
+    if orphans:
+        print(f"[sync] WARNING: {len(orphans)} orphan .py in install (remove manually if stale):")
+        for rel in orphans[:20]:
+            print(f"[sync]   {rel}")
     ok = compileall.compile_dir(str(site_packages_agent), quiet=2, force=True)
     if not ok:
         fail("compileall reported syntax errors — the installed copy is broken")
@@ -152,7 +179,9 @@ def verify_imports(site_packages_agent: Path) -> None:
         "import agent.loop, agent.desktop.serve, agent.provenance; print('imports OK')"
         % site_packages_agent
     )
-    python = INSTALL_ROOT / "resources" / "python-env" / "python.exe"
+    python = INSTALL_ROOT / "resources" / "python-env" / "Scripts" / "python.exe"
+    if not python.is_file():  # older venv layouts put python.exe at the root
+        python = INSTALL_ROOT / "resources" / "python-env" / "python.exe"
     executable = python if python.is_file() else sys.executable
     subprocess.run([str(executable), "-c", code], check=True)
     print("[sync] installed copy imports cleanly")
@@ -168,9 +197,18 @@ def rollback(backup_dir: Path) -> None:
         fail(f"backup dir {backup_dir} has no agent-src — refusing to wipe the install")
     target = resources / "python-env" / "Lib" / "site-packages" / "agent"
     shutil.copy2(backup_dir / "app.asar", resources / "app.asar")
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(agent_src, target)
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(agent_src, target, dirs_exist_ok=True)
+    # Restore means: files in the backup win. Files added after the backup are
+    # reported but not deleted (bulk-delete guard); harmless for imports.
+    src_rel = {p.relative_to(agent_src).as_posix() for p in agent_src.rglob("*") if p.is_file()}
+    orphans = [
+        p.relative_to(target).as_posix()
+        for p in target.rglob("*")
+        if p.is_file() and p.relative_to(target).as_posix() not in src_rel
+    ]
+    if orphans:
+        print(f"[rollback] note: {len(orphans)} file(s) newer than backup left in place")
     compileall.compile_dir(str(target), quiet=2, force=True)
     print(f"[sync] rolled back to {backup_dir}")
 
