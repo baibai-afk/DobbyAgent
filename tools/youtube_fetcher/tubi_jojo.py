@@ -23,6 +23,17 @@ ARCHIVE = os.path.join("downloads", "tubi", ".jojo-archive.txt")
 EMPTY_RETRIES = 5
 
 
+def proxy_from_env() -> str | None:
+    """Tubi is US-only; the request must leave through a US exit.
+
+    yt-dlp only honours a proxy we hand it explicitly (it does not read
+    HTTP(S)_PROXY on this build), so YTF_PROXY - the same variable the service
+    uses - is passed straight into both the download and listing options.
+    """
+    value = (os.environ.get("YTF_PROXY") or "").strip()
+    return value or None
+
+
 def make_opts(limit=None):
     opts = {
         "outtmpl": os.path.join(OUT_DIR, "S%(season_number)02d", "S%(season_number)02dE%(episode_number)02d - %(title)s [%(id)s].%(ext)s"),
@@ -42,12 +53,19 @@ def make_opts(limit=None):
     }
     if limit:
         opts["playlistend"] = limit
+    proxy = proxy_from_env()
+    if proxy:
+        opts["proxy"] = proxy
     return opts
 
 
 def list_episodes():
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True,
-                           "skip_download": True}) as ydl:
+    list_opts = {"quiet": True, "no_warnings": True, "extract_flat": True,
+                 "skip_download": True}
+    proxy = proxy_from_env()
+    if proxy:
+        list_opts["proxy"] = proxy
+    with yt_dlp.YoutubeDL(list_opts) as ydl:
         info = ydl.extract_info(SERIES_URL, download=False)
     entries = info.get("entries") or []
     seasons = {}

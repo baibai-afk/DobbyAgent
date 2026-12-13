@@ -62,10 +62,18 @@ def download_options(settings: Settings, target: str) -> dict:
             "windowsfilenames": False,
             "overwrites": False,
             "continuedl": True,
+            # Keep partial fragments so a killed/timeout download resumes
+            # instead of restarting from zero.
+            "keep_fragments": True,
+            "concurrent_fragments": settings.concurrent_fragments,
             "writeinfojson": False,
             "writethumbnail": False,
             "postprocessors": [],
+            # Politeness delay applies between *video* requests. It must not
+            # apply to HLS/DASH fragments: 433 fragments x 0.75 s is 5+ minutes
+            # of pure sleeping, which reads as "stuck" in the UI.
             "sleep_interval_requests": settings.sleep_requests,
+            "sleep_interval": 0,
             "max_filesize": settings.max_filesize_mb * 1024 * 1024,
             # Prefer H.264/AAC (plays everywhere, including QuickTime and
             # PowerBI/Office preview) but never at the cost of a missing video.

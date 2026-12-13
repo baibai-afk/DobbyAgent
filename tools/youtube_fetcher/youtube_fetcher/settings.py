@@ -157,6 +157,10 @@ class Settings:
     #: Server-side politeness delay; datacenter IPs get throttled quickly.
     sleep_requests: float = field(default_factory=lambda: _env_float("YTF_SLEEP_REQUESTS", 0.75))
     concurrent_downloads: int = field(default_factory=lambda: _env_int("YTF_CONCURRENT_DOWNLOADS", 2))
+    #: HLS/DASH videos arrive as hundreds of fragments. Fetching them one at a
+    #: time over a slow proxy is what made Tubi look "stuck" (433 fragments at
+    #: ~1 fragment/s, and any stall blocks the whole download).
+    concurrent_fragments: int = field(default_factory=lambda: _env_int("YTF_CONCURRENT_FRAGMENTS", 8))
     download_timeout_s: int = field(default_factory=lambda: _env_int("YTF_DOWNLOAD_TIMEOUT", 1800))
     #: Explicit ffmpeg binary. yt-dlp needs it to merge MP4 streams; when unset
     #: we fall back to PATH and then to the bundled imageio-ffmpeg build.

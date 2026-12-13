@@ -482,7 +482,10 @@ def process_keyword(query: str, ff: str | None, env: dict) -> tuple[int, int]:
         "--merge-output-format", "mp4",
         # 字幕不在这轮下:并行跑时 timedtext 接口会被 429 限流,
         # 且字幕下载失败默认致命,会把整个视频连带废掉。字幕在 fetch_subs 里单独抓
-        "--no-overwrites", "--retries", "3",
+        # --no-mtime:不让 yt-dlp 把文件 mtime 写成 YouTube 原上传时间。
+        # 否则「按 mtime 删旧视频」(下方)和 folder_new 计数都会把刚下载的
+        # 新视频误判成旧文件删掉(2026-11-30 实际发生过,新视频进了回收站)
+        "--no-overwrites", "--no-mtime", "--retries", "3",
         "--print", "after_move:DOWNLOAD|%(title)s",
         "-o", out_tmpl,
         *[f"https://www.youtube.com/watch?v={c['id']}" for c in picked],

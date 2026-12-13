@@ -26,13 +26,24 @@ ARCHIVE = os.path.join(HERE, "downloads", "tubi", ".jojo-archive.txt")
 FMT = "bv*[height<=720][vcodec^=avc1]+ba/bv*[height<=720]+ba/b"
 
 
+def proxy_from_env() -> str | None:
+    """Tubi is US-only; the request must leave through a US exit.
+
+    yt-dlp only honours a proxy we hand it explicitly (it does not read
+    HTTP(S)_PROXY on this build), so YTF_PROXY - the same variable the service
+    uses - is passed straight into the options below.
+    """
+    value = (os.environ.get("YTF_PROXY") or "").strip()
+    return value or None
+
+
 def load_episodes():
     with open(EPISODES, encoding="utf-8") as fh:
         return json.load(fh)
 
 
 def make_opts():
-    return {
+    opts = {
         "outtmpl": os.path.join(
             OUT_DIR, "S%(season_number)02d",
             "S%(season_number)02dE%(episode_number)02d - %(title)s [%(id)s].%(ext)s"),
@@ -50,6 +61,10 @@ def make_opts():
         "no_warnings": True,
         "noprogress": False,
     }
+    proxy = proxy_from_env()
+    if proxy:
+        opts["proxy"] = proxy
+    return opts
 
 
 def main():
